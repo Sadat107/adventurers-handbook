@@ -1,0 +1,609 @@
+'use client';
+
+import React, { useRef, useState } from 'react';
+import Link from 'next/link';
+import {
+  CheckSquare,
+  Globe,
+  Heading2,
+  Image as ImageIcon,
+  Layers,
+  Link2,
+  List,
+  Lock,
+  Plus,
+  StickyNote,
+  Tag,
+  Upload,
+  X,
+  Bold,
+  LogIn,
+} from 'lucide-react';
+import { Post, PostType } from '@/types';
+import { skills } from '@/config/skills';
+import { createPost, updatePost } from '@/lib/db/posts';
+import { uploadPostImage } from '@/lib/db/storage';
+import { mockProfile } from '@/lib/db/mock/mockData';
+import { useAuth } from '@/lib/hooks/useAuth';
+import { useToastContext } from '@/components/ui/Toast';
+import { Button } from '@/components/ui/Button';
+import { Badge } from '@/components/ui/Badge';
+import { cn } from '@/lib/utils';
+
+export interface PostCreatorProps {
+  initialPost?: Post;
+  defaultType?: PostType;
+  defaultSkillTag?: string;
+  onSuccess?: (post?: Post) => void;
+  onCancel?: () => void;
+}
+
+const POST_TYPES: {
+  id: PostType;
+  label: string;
+  description: string;
+  icon: React.ComponentType<{ className?: string }>;
+}[] = [
+  {
+    id: 'pin',
+    label: 'Pin',
+    description: 'Visual inspiration, photo & link',
+    icon: ImageIcon,
+  },
+  {
+    id: 'note',
+    label: 'Note',
+    description: 'Markdown journal & checklists',
+    icon: StickyNote,
+  },
+  {
+    id: 'hybrid',
+    label: 'Hybrid',
+    description: 'Image + structured Markdown notes',
+    icon: Layers,
+  },
+];
+
+export function PostCreator({
+  initialPost,
+  defaultType = 'pin',
+  defaultSkillTag = '',
+  onSuccess,
+  onCancel,
+}: PostCreatorProps) {
+  const isEditing = Boolean(initialPost);
+  const { user, isMockMode } = useAuth();
+  const effectiveUser = user ?? (isMockMode ? mockProfile : null);
+  const { addToast } = useToastContext();
+
+  const [type, setType] = useState<PostType>(initialPost?.type ?? defaultType);
+  const [title, setTitle] = useState(initialPost?.title ?? '');
+  const [content, setContent] = useState(initialPost?.content ?? '');
+  const [imageUrl, setImageUrl] = useState(initialPost?.image_url ?? '');
+  const [externalLink, setExternalLink] = useState(initialPost?.external_link ?? '');
+  const [skillTag, setSkillTag] = useState(initialPost?.skill_tag ?? defaultSkillTag);
+  const [tags, setTags] = useState<string[]>(initialPost?.tags ?? []);
+  const [tagInput, setTagInput] = useState('');
+  const [isPublic, setIsPublic] = useState<boolean>(initialPost?.is_public ?? true);
+
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const showImageSection = type === 'pin' || type === 'hybrid';
+  const showLinkSection = type === 'pin' || type === 'hybrid';
+  const showNotesSection = type === 'note' || type === 'hybrid' || (type === 'pin' && Boolean(content));
+
+  const addTagsFromText = (raw: string) => {
+    const parsed = raw
+      .split(',')
+      .map(t => t.trim().toLowerCase().replace(/^#/, ''))
+      .filter(Boolean);
+    if (parsed.length === 0) return;
+    setTags(prev => Array.from(new Set([...prev, ...parsed])));
+    setTagInput('');
+  };
+
+  const handleTagKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter' || e.key === ',') {
+      e.preventDefault();
+      addTagsFromText(tagInput);
+    } else if (e.key === 'Backspace' && !tagInput && tags.length > 0) {
+      setTags(prev => prev.slice(0, -1));
+    }
+  };
+
+  const removeTag = (tagToRemove: string) => {
+    setTags(prev => prev.filter(t => t !== tagToRemove));
+  };
+
+  const insertMarkdownSnippet = (snippet: string, cursorBack = 0) => {
+    const el = textareaRef.current;
+    if (!el) {
+      setContent(prev => (prev ? `${prev}\n${snippet}` : snippet));
+      return;
+    }
+    const start = el.selectionStart ?? content.length;
+    const end = el.selectionEnd ?? content.length;
+    const prefix = start > 0 && content[start - 1] !== '\n' && snippet.startsWith('\n') === false ? '' : '';
+    const nextValue = content.slice(0, start) + prefix + snippet + content.slice(end);
+    setContent(nextValue);
+
+    requestAnimationFrame(() => {
+      el.focus();
+      const pos = start + prefix.length + snippet.length - cursorBack;
+      el.setSelectionRange(pos, pos);
+    });
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const ownerId = effectiveUser?.id || 'mock-user-001';
+    setUploadingImage(true);
+    try {
+      const { url, error } = await uploadPostImage(file, ownerId);
+      if (error || !url) {
+        addToast('error', 'Image upload failed', error?.message || 'Could not upload image.');
+        return;
+      }
+      setImageUrl(url);
+      addToast(
+        'success',
+        'Image ready',
+        isMockMode ? 'Attached local preview in Demo Mode.' : 'Uploaded to Supabase Storage.',
+      );
+    } finally {
+      setUploadingImage(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+
+    if (!effectiveUser) {
+      addToast('warning', 'Sign in required', 'Please sign in before creating or editing posts.');
+      return;
+    }
+
+    const trimmedTitle = title.trim();
+    const trimmedContent = content.trim();
+    const trimmedImage = imageUrl.trim();
+    const trimmedLink = externalLink.trim();
+
+    if (!trimmedTitle) {
+      addToast('warning', 'Title required', 'Give your post a concise, descriptive title.');
+      return;
+    }
+
+    if (type === 'pin' && !trimmedImage && !trimmedLink) {
+      addToast('warning', 'Visual or link needed', 'Add an image URL, upload an image, or attach a link for a Pin.');
+      return;
+    }
+
+    if (type === 'note' && !trimmedContent) {
+      addToast('warning', 'Note content required', 'Write some Markdown notes or checklist items for your Note.');
+      return;
+    }
+
+    if (type === 'hybrid' && !trimmedImage && !trimmedContent) {
+      addToast('warning', 'Content required', 'Add an image or structured Markdown notes for your Hybrid post.');
+      return;
+    }
+
+    // Merge any unsubmitted text in tagInput
+    const pendingTags = tagInput
+      .split(',')
+      .map(t => t.trim().toLowerCase().replace(/^#/, ''))
+      .filter(Boolean);
+    const finalTags = Array.from(new Set([...tags, ...pendingTags]));
+
+    setSubmitting(true);
+    try {
+      let savedPost: Post | undefined;
+
+      if (isEditing && initialPost) {
+        const updates: Partial<Post> = {
+          type,
+          title: trimmedTitle,
+          content: trimmedContent || undefined,
+          image_url: showImageSection ? trimmedImage || undefined : undefined,
+          external_link: showLinkSection ? trimmedLink || undefined : undefined,
+          skill_tag: skillTag || undefined,
+          tags: finalTags,
+          is_public: isPublic,
+          is_private: !isPublic,
+        };
+        const { error } = await updatePost(initialPost.id, updates);
+
+        if (error) {
+          addToast('error', 'Update failed', error.message);
+          return;
+        }
+        savedPost = { ...initialPost, ...updates, updated_at: new Date().toISOString() };
+        addToast('success', 'Post updated', `"${trimmedTitle}" has been saved.`);
+      } else {
+        const { data, error } = await createPost({
+          user_id: effectiveUser.id,
+          type,
+          title: trimmedTitle,
+          content: trimmedContent || undefined,
+          image_url: showImageSection ? trimmedImage || undefined : undefined,
+          external_link: showLinkSection ? trimmedLink || undefined : undefined,
+          skill_tag: skillTag || undefined,
+          tags: finalTags,
+          is_public: isPublic,
+          is_private: !isPublic,
+          profiles: {
+            username: effectiveUser.username,
+            full_name: effectiveUser.full_name,
+            avatar_url: effectiveUser.avatar_url,
+          },
+        });
+
+        if (error) {
+          addToast('error', 'Creation failed', error.message);
+          return;
+        }
+        savedPost = data ?? undefined;
+        addToast('success', 'Published to Board', `"${trimmedTitle}" was added.`);
+        setTitle('');
+        setContent('');
+        setImageUrl('');
+        setExternalLink('');
+        setTags([]);
+        setTagInput('');
+      }
+
+      onSuccess?.(savedPost);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (!effectiveUser) {
+    return (
+      <div className="rounded-2xl border border-border bg-surface p-6 text-center">
+        <h3 className="text-lg font-semibold text-text">Sign in to post on the Board</h3>
+        <p className="mt-1.5 text-sm text-text-muted">
+          Create visual pins, Markdown notes, and private study checklists tied to your account.
+        </p>
+        <div className="mt-5 flex justify-center">
+          <Link href="/auth">
+            <Button variant="primary" leftIcon={<LogIn className="h-4 w-4" />}>
+              Sign In / Create Account
+            </Button>
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <form onSubmit={handleSubmit} className="space-y-5">
+      {/* Post Type Selector */}
+      <div>
+        <label className="mb-2 block text-xs font-semibold uppercase tracking-wider text-text-muted">
+          Post Type
+        </label>
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+          {POST_TYPES.map(item => {
+            const Icon = item.icon;
+            const active = type === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setType(item.id)}
+                className={cn(
+                  'flex items-start gap-3 rounded-xl border p-3 text-left transition-all',
+                  active
+                    ? 'border-primary bg-primary/10 ring-2 ring-primary/20'
+                    : 'border-border bg-bg hover:border-primary/40',
+                )}
+              >
+                <div
+                  className={cn(
+                    'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg',
+                    active ? 'bg-primary text-white' : 'bg-surface text-text-muted border border-border',
+                  )}
+                >
+                  <Icon className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className={cn('text-sm font-semibold', active ? 'text-primary' : 'text-text')}>
+                    {item.label}
+                  </p>
+                  <p className="text-xs text-text-muted leading-snug">{item.description}</p>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Title */}
+      <div>
+        <label htmlFor="post-title" className="mb-1.5 block text-sm font-medium text-text">
+          Title <span className="text-rose-500">*</span>
+        </label>
+        <input
+          id="post-title"
+          type="text"
+          required
+          value={title}
+          onChange={e => setTitle(e.target.value)}
+          placeholder={
+            type === 'pin'
+              ? 'e.g., Thuluth Proportions Reference'
+              : type === 'note'
+                ? 'e.g., Surah Al-Fatihah Root Study'
+                : 'e.g., Rainy Day Bhuna Khichuri Blueprint'
+          }
+          className="w-full rounded-xl border border-border bg-bg px-3.5 py-2.5 text-sm text-text placeholder:text-text-muted focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+        />
+      </div>
+
+      {/* Image Upload + URL (Pin & Hybrid) */}
+      {showImageSection && (
+        <div className="space-y-2.5 rounded-2xl border border-border bg-bg/60 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label htmlFor="post-image-url" className="text-sm font-medium text-text">
+              Image {type === 'pin' ? '(Upload or URL)' : '(Optional Visual)'}
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleFileChange}
+                className="hidden"
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                isLoading={uploadingImage}
+                onClick={() => fileInputRef.current?.click()}
+                leftIcon={<Upload className="h-3.5 w-3.5" />}
+              >
+                {uploadingImage ? 'Uploading...' : 'Upload Image'}
+              </Button>
+            </div>
+          </div>
+
+          <input
+            id="post-image-url"
+            type="url"
+            value={imageUrl}
+            onChange={e => setImageUrl(e.target.value)}
+            placeholder="https://images.unsplash.com/..."
+            className="w-full rounded-xl border border-border bg-surface px-3.5 py-2 text-sm text-text placeholder:text-text-muted focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+          />
+
+          {imageUrl && (
+            <div className="relative mt-2 overflow-hidden rounded-xl border border-border bg-surface">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={imageUrl}
+                alt="Post visual preview"
+                className="max-h-56 w-full object-cover"
+              />
+              <button
+                type="button"
+                onClick={() => setImageUrl('')}
+                aria-label="Remove image"
+                className="absolute right-2 top-2 rounded-full bg-black/65 p-1.5 text-white transition-colors hover:bg-black/85"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Markdown Notes + Checklist Toolbar (Note & Hybrid, or Pin caption) */}
+      <div>
+        <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+          <label htmlFor="post-content" className="text-sm font-medium text-text">
+            {type === 'pin' ? 'Caption / Context (Optional)' : 'Markdown Notes & Checklists'}
+          </label>
+          {showNotesSection && (
+            <div className="flex flex-wrap items-center gap-1 rounded-xl border border-border bg-bg p-1">
+              <button
+                type="button"
+                onClick={() => insertMarkdownSnippet('\n- [ ] ', 0)}
+                title="Insert checklist item"
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-text-muted transition-colors hover:bg-surface hover:text-text"
+              >
+                <CheckSquare className="h-3.5 w-3.5 text-primary" />
+                Checklist
+              </button>
+              <button
+                type="button"
+                onClick={() => insertMarkdownSnippet('\n## ', 0)}
+                title="Insert heading"
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-text-muted transition-colors hover:bg-surface hover:text-text"
+              >
+                <Heading2 className="h-3.5 w-3.5" />
+                Heading
+              </button>
+              <button
+                type="button"
+                onClick={() => insertMarkdownSnippet('**bold**', 2)}
+                title="Insert bold text"
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-text-muted transition-colors hover:bg-surface hover:text-text"
+              >
+                <Bold className="h-3.5 w-3.5" />
+                Bold
+              </button>
+              <button
+                type="button"
+                onClick={() => insertMarkdownSnippet('\n- ', 0)}
+                title="Insert bullet list"
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-text-muted transition-colors hover:bg-surface hover:text-text"
+              >
+                <List className="h-3.5 w-3.5" />
+                List
+              </button>
+            </div>
+          )}
+        </div>
+        <textarea
+          ref={textareaRef}
+          id="post-content"
+          rows={type === 'pin' ? 3 : 7}
+          value={content}
+          onChange={e => setContent(e.target.value)}
+          placeholder={
+            type === 'pin'
+              ? 'Add quick thoughts or source details...'
+              : 'Write in Markdown...\n\n## Practice Checklist\n- [ ] Step one\n- [ ] Step two'
+          }
+          className="w-full rounded-xl border border-border bg-bg px-3.5 py-2.5 font-sans text-sm text-text placeholder:text-text-muted focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+        />
+      </div>
+
+      {/* External Link (Pin & Hybrid) */}
+      {showLinkSection && (
+        <div>
+          <label htmlFor="post-link" className="mb-1.5 block text-sm font-medium text-text">
+            External Link (Optional)
+          </label>
+          <div className="relative">
+            <Link2 className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted" />
+            <input
+              id="post-link"
+              type="url"
+              value={externalLink}
+              onChange={e => setExternalLink(e.target.value)}
+              placeholder="https://example.com/resource"
+              className="w-full rounded-xl border border-border bg-bg py-2.5 pl-10 pr-3.5 text-sm text-text placeholder:text-text-muted focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Skill Branch + Visibility Row */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div>
+          <label htmlFor="post-skill" className="mb-1.5 block text-sm font-medium text-text">
+            Skill Branch
+          </label>
+          <select
+            id="post-skill"
+            value={skillTag}
+            onChange={e => setSkillTag(e.target.value)}
+            className="w-full rounded-xl border border-border bg-bg px-3.5 py-2.5 text-sm text-text focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+          >
+            <option value="">General / Uncategorized</option>
+            {skills.map(skill => (
+              <option key={skill.slug} value={skill.slug}>
+                {skill.title}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <span className="mb-1.5 block text-sm font-medium text-text">
+            Visibility{' '}
+            <span className="text-xs font-normal text-text-muted">
+              ({isPublic ? 'Shown on public Board' : 'Private — My Pins only'})
+            </span>
+          </span>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setIsPublic(true)}
+              className={cn(
+                'flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-sm font-medium transition-colors',
+                isPublic
+                  ? 'border-primary bg-primary/15 text-primary'
+                  : 'border-border bg-bg text-text-muted hover:text-text',
+              )}
+            >
+              <Globe className="h-4 w-4" />
+              Public
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsPublic(false)}
+              className={cn(
+                'flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-sm font-medium transition-colors',
+                !isPublic
+                  ? 'border-amber-500/60 bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                  : 'border-border bg-bg text-text-muted hover:text-text',
+              )}
+            >
+              <Lock className="h-4 w-4" />
+              Private
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Tags */}
+      <div>
+        <label htmlFor="post-tags" className="mb-1.5 block text-sm font-medium text-text">
+          Tags
+        </label>
+        <div className="flex gap-2">
+          <div className="relative flex-1">
+            <Tag className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted" />
+            <input
+              id="post-tags"
+              type="text"
+              value={tagInput}
+              onChange={e => setTagInput(e.target.value)}
+              onKeyDown={handleTagKeyDown}
+              placeholder="Type a tag and press Enter (e.g. thuluth, recipe)"
+              className="w-full rounded-xl border border-border bg-bg py-2.5 pl-10 pr-3.5 text-sm text-text placeholder:text-text-muted focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+            />
+          </div>
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => addTagsFromText(tagInput)}
+            leftIcon={<Plus className="h-4 w-4" />}
+          >
+            Add
+          </Button>
+        </div>
+        {tags.length > 0 && (
+          <div className="mt-2.5 flex flex-wrap gap-1.5">
+            {tags.map(tag => (
+              <Badge key={tag} variant="primary" size="md" className="gap-1.5 pr-1.5">
+                #{tag}
+                <button
+                  type="button"
+                  onClick={() => removeTag(tag)}
+                  aria-label={`Remove tag ${tag}`}
+                  className="rounded-full p-0.5 hover:bg-primary/20"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </Badge>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Submit Actions */}
+      <div className="flex items-center justify-end gap-3 border-t border-border pt-4">
+        {onCancel && (
+          <Button type="button" variant="ghost" onClick={onCancel}>
+            Cancel
+          </Button>
+        )}
+        <Button type="submit" variant="primary" isLoading={submitting}>
+          {isEditing ? 'Save Changes' : 'Publish Post'}
+        </Button>
+      </div>
+    </form>
+  );
+}

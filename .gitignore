@@ -1,0 +1,9 @@
+﻿# Ignore dependencies, build output, and local secrets
+node_modules/
+.next/
+out/
+build/
+.env
+.env*.local
+*.tsbuildinfo
+.DS_Store

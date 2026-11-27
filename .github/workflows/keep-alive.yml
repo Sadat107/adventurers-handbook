@@ -1,0 +1,30 @@
+name: Supabase Keep-Alive Ping
+
+on:
+  schedule:
+    # Twice a week: Monday & Thursday at 10:00 UTC
+    - cron: '0 10 * * 1,4'
+  workflow_dispatch:
+
+jobs:
+  ping-health:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping /api/health endpoint
+        env:
+          APP_URL: ${{ secrets.APP_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -z "$APP_URL" ]; then
+            echo "APP_URL secret is not set. Skipping ping."
+            exit 1
+          fi
+
+          TARGET_URL="${APP_URL%/}/api/health"
+          if [ -n "$CRON_SECRET" ]; then
+            curl -fsS -H "Authorization: Bearer ${CRON_SECRET}" "$TARGET_URL"
+          else
+            curl -fsS "$TARGET_URL"
+          fi
+          echo ""
+          echo "Keep-alive ping succeeded."

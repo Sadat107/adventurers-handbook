@@ -1,0 +1,30 @@
+<svg viewBox="0 0 64 64" width="512" height="512" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="ah-bg" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#062820" />
+      <stop offset="100%" stop-color="#09090B" />
+    </linearGradient>
+    <linearGradient id="ah-emerald" x1="32" y1="20" x2="32" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34D399" />
+      <stop offset="100%" stop-color="#10B981" />
+    </linearGradient>
+  </defs>
+
+  <!-- Deep Smaragdine-Obsidian Rounded Square -->
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#ah-bg)" />
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="13.25" stroke="#10B981" stroke-opacity="0.28" stroke-width="1.5" />
+
+  <!-- Architectural "AH" Monogram centered inside the 66% safe zone -->
+  <g transform="translate(10.88 10.88) scale(0.66)">
+    <!-- Cardinal North Gold Diamond -->
+    <polygon points="32,3 36.5,8.5 32,14 27.5,8.5" fill="#F59E0B" />
+
+    <!-- Ivory Outer Compass-Peak "A" -->
+    <path d="M32 14.5L9.5 56H15.2L32 23.8L48.8 56H54.5L32 14.5Z" fill="#FAF8F5" />
+
+    <!-- Emerald Interlocked "H" Pillars & Crossbar -->
+    <path d="M21.5 34L25.9 25.8V56H21.5V34Z" fill="url(#ah-emerald)" />
+    <path d="M42.5 34L38.1 25.8V56H42.5V34Z" fill="url(#ah-emerald)" />
+    <rect x="18" y="39.5" width="28" height="4.2" rx="1" fill="#10B981" />
+  </g>
+</svg>

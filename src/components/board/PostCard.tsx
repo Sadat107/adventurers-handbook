@@ -1,0 +1,269 @@
+'use client';
+
+import React from 'react';
+import { motion } from 'framer-motion';
+import {
+  Bookmark,
+  ExternalLink,
+  Globe,
+  Heart,
+  Image as ImageIcon,
+  Layers,
+  Lock,
+  Pencil,
+  StickyNote,
+  Trash2,
+} from 'lucide-react';
+import { Post, PostType } from '@/types';
+import { getSkill } from '@/config/skills';
+import { Badge } from '@/components/ui/Badge';
+import { cn, formatRelativeTime, getInitials } from '@/lib/utils';
+
+export interface PostCardProps {
+  post: Post;
+  isOwner?: boolean;
+  isBookmarked?: boolean;
+  isLiked?: boolean;
+  onSelect?: (post: Post) => void;
+  onToggleBookmark?: (postId: string) => void;
+  onToggleLike?: (postId: string) => void;
+  onEdit?: (post: Post) => void;
+  onDelete?: (postId: string) => void;
+}
+
+const typeMeta: Record<
+  PostType,
+  {
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    badgeVariant: 'primary' | 'accent' | 'success';
+  }
+> = {
+  pin: { label: 'Pin', icon: ImageIcon, badgeVariant: 'accent' },
+  note: { label: 'Note', icon: StickyNote, badgeVariant: 'primary' },
+  hybrid: { label: 'Hybrid', icon: Layers, badgeVariant: 'success' },
+};
+
+function stripMarkdownPreview(markdown: string): string {
+  return markdown
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/-\s+\[x\]\s+/gi, '☑ ')
+    .replace(/-\s+\[\s\]\s+/g, '☐ ')
+    .replace(/\*\*(.*?)\*\*/g, '$1')
+    .replace(/\*(.*?)\*/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .trim();
+}
+
+export function PostCard({
+  post,
+  isOwner = false,
+  isBookmarked = false,
+  isLiked = false,
+  onSelect,
+  onToggleBookmark,
+  onToggleLike,
+  onEdit,
+  onDelete,
+}: PostCardProps) {
+  const meta = typeMeta[post.type] ?? typeMeta.note;
+  const TypeIcon = meta.icon;
+  const skill = post.skill_tag ? getSkill(post.skill_tag) : undefined;
+  const authorName = post.profiles?.full_name || post.profiles?.username || 'Adventurer';
+  const previewText = post.content ? stripMarkdownPreview(post.content) : '';
+
+  return (
+    <motion.article
+      layout
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.22 }}
+      onClick={() => onSelect?.(post)}
+      className={cn(
+        'group mb-4 break-inside-avoid cursor-pointer overflow-hidden rounded-2xl border border-border bg-surface shadow-sm',
+        'transition-all duration-200 hover:-translate-y-1 hover:border-primary/45 hover:shadow-lg',
+      )}
+    >
+      {/* Visual Header for Pin & Hybrid */}
+      {post.image_url && (
+        <div className="relative overflow-hidden bg-bg">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={post.image_url}
+            alt={post.title}
+            loading="lazy"
+            className="w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+          />
+          <div className="absolute left-3 top-3 flex items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 rounded-full bg-black/60 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-sm">
+              <TypeIcon className="h-3 w-3" />
+              {meta.label}
+            </span>
+          </div>
+          {post.external_link && (
+            <a
+              href={post.external_link}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={e => e.stopPropagation()}
+              aria-label="Open external resource"
+              className="absolute right-3 top-3 rounded-full bg-black/60 p-1.5 text-white backdrop-blur-sm transition-colors hover:bg-black/80"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+          )}
+        </div>
+      )}
+
+      {/* Card Body */}
+      <div className="p-4">
+        {/* Top Metadata Row */}
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {!post.image_url && (
+              <Badge variant={meta.badgeVariant} size="sm">
+                <TypeIcon className="h-3 w-3" />
+                {meta.label}
+              </Badge>
+            )}
+            {skill && (
+              <Badge variant="outline" size="sm" className={skill.color}>
+                {skill.title}
+              </Badge>
+            )}
+          </div>
+
+          <span
+            title={post.is_public ? 'Public post' : 'Private post'}
+            className={cn(
+              'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium',
+              post.is_public
+                ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                : 'bg-amber-500/10 text-amber-600 dark:text-amber-400',
+            )}
+          >
+            {post.is_public ? <Globe className="h-3 w-3" /> : <Lock className="h-3 w-3" />}
+            {post.is_public ? 'Public' : 'Private'}
+          </span>
+        </div>
+
+        {/* Title */}
+        <h3 className="text-base font-semibold leading-snug text-text transition-colors group-hover:text-primary">
+          {post.title}
+        </h3>
+
+        {/* Content Excerpt */}
+        {previewText && (
+          <p className="mt-2 whitespace-pre-line line-clamp-4 text-xs leading-relaxed text-text-muted">
+            {previewText}
+          </p>
+        )}
+
+        {/* Tags */}
+        {post.tags && post.tags.length > 0 && (
+          <div className="mt-3 flex flex-wrap gap-1.5">
+            {post.tags.slice(0, 4).map(tag => (
+              <span
+                key={tag}
+                className="rounded-md bg-bg px-2 py-0.5 text-[11px] font-medium text-text-muted border border-border/70"
+              >
+                #{tag}
+              </span>
+            ))}
+            {post.tags.length > 4 && (
+              <span className="px-1 py-0.5 text-[11px] text-text-muted">
+                +{post.tags.length - 4}
+              </span>
+            )}
+          </div>
+        )}
+
+        {/* Footer: Author & Actions */}
+        <div className="mt-4 flex items-center justify-between gap-2 border-t border-border pt-3">
+          <div className="flex items-center gap-2 min-w-0">
+            {post.profiles?.avatar_url ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={post.profiles.avatar_url}
+                alt={authorName}
+                className="h-6 w-6 shrink-0 rounded-full object-cover border border-border"
+              />
+            ) : (
+              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/15 text-[10px] font-bold text-primary">
+                {getInitials(authorName)}
+              </span>
+            )}
+            <div className="min-w-0">
+              <p className="truncate text-xs font-medium text-text">{authorName}</p>
+              <p className="text-[10px] text-text-muted">{formatRelativeTime(post.created_at)}</p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={e => {
+                e.stopPropagation();
+                onToggleLike?.(post.id);
+              }}
+              aria-label={isLiked ? 'Unlike post' : 'Like post'}
+              className={cn(
+                'inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium transition-colors',
+                isLiked
+                  ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                  : 'text-text-muted hover:bg-border/40 hover:text-text',
+              )}
+            >
+              <Heart className={cn('h-3.5 w-3.5', isLiked && 'fill-current')} />
+              <span>{post.likes_count ?? 0}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={e => {
+                e.stopPropagation();
+                onToggleBookmark?.(post.id);
+              }}
+              aria-label={isBookmarked ? 'Remove bookmark' : 'Bookmark post'}
+              className={cn(
+                'rounded-lg p-1.5 transition-colors',
+                isBookmarked
+                  ? 'bg-primary/15 text-primary'
+                  : 'text-text-muted hover:bg-border/40 hover:text-text',
+              )}
+            >
+              <Bookmark className={cn('h-3.5 w-3.5', isBookmarked && 'fill-current')} />
+            </button>
+
+            {isOwner && (
+              <>
+                <button
+                  type="button"
+                  onClick={e => {
+                    e.stopPropagation();
+                    onEdit?.(post);
+                  }}
+                  aria-label="Edit post"
+                  className="rounded-lg p-1.5 text-text-muted transition-colors hover:bg-primary/15 hover:text-primary"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={e => {
+                    e.stopPropagation();
+                    onDelete?.(post.id);
+                  }}
+                  aria-label="Delete post"
+                  className="rounded-lg p-1.5 text-text-muted transition-colors hover:bg-rose-500/15 hover:text-rose-600"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    </motion.article>
+  );
+}
