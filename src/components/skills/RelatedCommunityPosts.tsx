@@ -154,7 +154,7 @@ export function RelatedCommunityPosts({ skillSlug, skillTitle: skillTitleProp }:
                         </h4>
 
                         {post.content && (
-                          <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-text-muted">
+                          <p className="mt-1.5 whitespace-pre-wrap break-words line-clamp-2 text-xs leading-relaxed text-text-muted">
                             {post.content.replace(/[#*`\[\]]/g, '')}
                           </p>
                         )}

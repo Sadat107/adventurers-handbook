@@ -97,6 +97,20 @@ export function PostCreator({
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
+    if (!initialPost) return;
+    setType(initialPost.type ?? defaultType);
+    setTitle(initialPost.title ?? '');
+    setContent(initialPost.content ?? '');
+    setImageUrl(initialPost.image_url ?? '');
+    setExternalLink(initialPost.external_link ?? '');
+    setSkillTag(initialPost.skill_tag ?? defaultSkillTag);
+    setTags(initialPost.tags ?? []);
+    setVisibility(
+      initialPost.visibility ?? (initialPost.is_public === false ? 'private' : 'public'),
+    );
+  }, [initialPost, defaultType, defaultSkillTag]);
+
+  useEffect(() => {
     if (!isEditing || !initialPost?.id) return;
     let cancelled = false;
     setLoadingRecipients(true);

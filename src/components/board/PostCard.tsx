@@ -182,7 +182,7 @@ export function PostCard({
 
         {/* Content Excerpt */}
         {previewText && (
-          <p className="mt-2 whitespace-pre-line line-clamp-4 text-xs leading-relaxed text-text-muted">
+          <p className="mt-2 whitespace-pre-wrap break-words line-clamp-4 text-xs leading-relaxed text-text-muted">
             {previewText}
           </p>
         )}

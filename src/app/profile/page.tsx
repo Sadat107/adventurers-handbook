@@ -265,7 +265,9 @@ export default function ProfilePage() {
                     </div>
 
                     {activeProfile.bio && (
-                      <p className="text-sm text-text-muted line-clamp-2">{activeProfile.bio}</p>
+                      <p className="whitespace-pre-wrap break-words text-sm text-text-muted line-clamp-2">
+                        {activeProfile.bio}
+                      </p>
                     )}
 
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-text-muted">

@@ -208,25 +208,29 @@ export function PostModal({
 
         {/* Markdown + GFM Checklists */}
         {post.content && (
-          <div className="rounded-2xl border border-border bg-bg/50 p-4 sm:p-5">
+          <div className="rounded-2xl border border-border bg-bg/50 p-4 sm:p-5 break-words">
             <ReactMarkdown
               remarkPlugins={[remarkGfm]}
               components={{
                 h1: ({ children }) => (
-                  <h1 className="mb-3 mt-4 first:mt-0 text-xl font-bold text-text">{children}</h1>
+                  <h1 className="mb-3 mt-4 first:mt-0 whitespace-pre-wrap break-words text-xl font-bold text-text">
+                    {children}
+                  </h1>
                 ),
                 h2: ({ children }) => (
-                  <h2 className="mb-2.5 mt-4 first:mt-0 text-lg font-semibold text-text">
+                  <h2 className="mb-2.5 mt-4 first:mt-0 whitespace-pre-wrap break-words text-lg font-semibold text-text">
                     {children}
                   </h2>
                 ),
                 h3: ({ children }) => (
-                  <h3 className="mb-2 mt-3 first:mt-0 text-base font-semibold text-text">
+                  <h3 className="mb-2 mt-3 first:mt-0 whitespace-pre-wrap break-words text-base font-semibold text-text">
                     {children}
                   </h3>
                 ),
                 p: ({ children }) => (
-                  <p className="mb-3 last:mb-0 text-sm leading-relaxed text-text">{children}</p>
+                  <p className="mb-3 last:mb-0 whitespace-pre-wrap break-words text-sm leading-relaxed text-text">
+                    {children}
+                  </p>
                 ),
                 ul: ({ children }) => (
                   <ul className="mb-3 ml-4 list-disc space-y-1.5 text-sm text-text last:mb-0">
@@ -243,7 +247,7 @@ export function PostModal({
                   return (
                     <li
                       className={cn(
-                        'leading-relaxed text-text',
+                        'whitespace-pre-wrap break-words leading-relaxed text-text',
                         isTask && 'list-none -ml-4 flex items-start gap-2',
                       )}
                     >
@@ -265,7 +269,7 @@ export function PostModal({
                   return <input type={type} />;
                 },
                 blockquote: ({ children }) => (
-                  <blockquote className="my-3 border-l-4 border-primary/50 pl-3.5 italic text-text-muted">
+                  <blockquote className="my-3 border-l-4 border-primary/50 pl-3.5 whitespace-pre-wrap break-words italic text-text-muted">
                     {children}
                   </blockquote>
                 ),
@@ -286,7 +290,18 @@ export function PostModal({
                 ),
               }}
             >
-              {post.content}
+              {post.content
+                .replace(/\r\n/g, '\n')
+                .split(/(```[\s\S]*?```)/g)
+                .map((segment, idx) =>
+                  idx % 2 === 1
+                    ? segment
+                    : segment.replace(
+                        /\n{3,}/g,
+                        match => `\n\n${'\u00A0\n\n'.repeat(match.length - 2)}`,
+                      ),
+                )
+                .join('')}
             </ReactMarkdown>
           </div>
         )}

@@ -203,7 +203,7 @@ export function VisitorProfileView({ username }: VisitorProfileViewProps) {
                     </div>
 
                     {profileView.bio && (
-                      <p className="pt-1 text-sm text-text-muted leading-relaxed">
+                      <p className="pt-1 whitespace-pre-wrap break-words text-sm text-text-muted leading-relaxed">
                         {profileView.bio}
                       </p>
                     )}
