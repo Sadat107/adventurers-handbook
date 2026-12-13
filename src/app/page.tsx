@@ -31,7 +31,8 @@ import { Card, CardContent } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Skeleton } from '@/components/ui/Skeleton';
-import { formatRelativeTime, getInitials } from '@/lib/utils';
+import { UserAvatar } from '@/components/ui/UserAvatar';
+import { formatRelativeTime } from '@/lib/utils';
 
 const postTypeIcon: Record<PostType, React.ReactNode> = {
   pin: <ImageIcon className="h-3 w-3" />,
@@ -66,7 +67,7 @@ export default function HomePage() {
     setLoadingPosts(true);
     try {
       const [postsData, progressData] = await Promise.all([
-        getPublicPosts(),
+        getPublicPosts(undefined, user?.id),
         user?.id ? getAllSkillProgress(user.id) : Promise.resolve([]),
       ]);
       setRecentPosts(postsData);
@@ -337,7 +338,8 @@ export default function HomePage() {
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {recentPosts.slice(0, 3).map(post => {
                 const author =
-                  post.profiles?.full_name || post.profiles?.username || 'Adventurer';
+                  post.profiles?.full_name ||
+                  (post.profiles?.username ? `@${post.profiles.username}` : 'Adventurer');
                 return (
                   <button
                     key={post.id}
@@ -388,9 +390,13 @@ export default function HomePage() {
 
                       <div className="mt-4 flex items-center justify-between border-t border-border pt-3 text-xs text-text-muted">
                         <span className="flex items-center gap-1.5 truncate">
-                          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary/15 text-[10px] font-bold text-primary">
-                            {getInitials(author)}
-                          </span>
+                          <UserAvatar
+                            src={post.profiles?.avatar_url}
+                            name={post.profiles?.full_name}
+                            username={post.profiles?.username}
+                            size="xs"
+                            className="h-5 w-5 text-[10px]"
+                          />
                           <span className="truncate font-medium">{author}</span>
                         </span>
                         <span className="inline-flex items-center gap-1">

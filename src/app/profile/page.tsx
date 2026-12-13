@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
+  ExternalLink,
   Globe,
   Layers,
   Lock,
@@ -15,8 +16,9 @@ import {
   Settings,
   Sparkles,
   User as UserIcon,
+  Users,
 } from 'lucide-react';
-import { Post } from '@/types';
+import { Post, PostVisibility } from '@/types';
 import {
   deletePost,
   getUserBookmarks,
@@ -39,9 +41,14 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { CardSkeleton, Skeleton } from '@/components/ui/Skeleton';
-import { cn, formatDate, formatGenderLabel, getInitials } from '@/lib/utils';
+import { UserAvatar } from '@/components/ui/UserAvatar';
+import { cn, formatDate, formatGenderLabel } from '@/lib/utils';
 
-type PinVisibilityFilter = 'all' | 'public' | 'private';
+type PinVisibilityFilter = 'all' | 'public' | 'preferable' | 'private';
+
+function getPostVisibility(post: Post): PostVisibility {
+  return post.visibility ?? (post.is_public && !post.is_private ? 'public' : 'private');
+}
 
 export default function ProfilePage() {
   const router = useRouter();
@@ -155,18 +162,21 @@ export default function ProfilePage() {
   };
 
   const publicCount = useMemo(
-    () => myPins.filter(p => p.is_public && !p.is_private).length,
+    () => myPins.filter(p => getPostVisibility(p) === 'public').length,
+    [myPins],
+  );
+  const preferableCount = useMemo(
+    () => myPins.filter(p => getPostVisibility(p) === 'preferable').length,
     [myPins],
   );
   const privateCount = useMemo(
-    () => myPins.filter(p => !p.is_public || p.is_private).length,
+    () => myPins.filter(p => getPostVisibility(p) === 'private').length,
     [myPins],
   );
 
   const visiblePins = useMemo(() => {
-    if (pinFilter === 'public') return myPins.filter(p => p.is_public && !p.is_private);
-    if (pinFilter === 'private') return myPins.filter(p => !p.is_public || p.is_private);
-    return myPins;
+    if (pinFilter === 'all') return myPins;
+    return myPins.filter(p => getPostVisibility(p) === pinFilter);
   }, [myPins, pinFilter]);
 
   const activeProfile = user ?? (isMockMode ? mockProfile : null);
@@ -237,18 +247,12 @@ export default function ProfilePage() {
             <Card className="border-primary/20 bg-gradient-to-br from-surface via-surface to-primary/5">
               <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
                 <div className="flex items-center gap-4 min-w-0">
-                  {activeProfile.avatar_url ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={activeProfile.avatar_url}
-                      alt={activeProfile.full_name || activeProfile.username}
-                      className="h-16 w-16 shrink-0 rounded-2xl border border-border object-cover"
-                    />
-                  ) : (
-                    <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl border border-primary/25 bg-primary/15 text-xl font-bold text-primary">
-                      {getInitials(activeProfile.full_name || activeProfile.username)}
-                    </div>
-                  )}
+                  <UserAvatar
+                    src={activeProfile.avatar_url}
+                    name={activeProfile.full_name}
+                    username={activeProfile.username}
+                    size="lg"
+                  />
 
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -259,6 +263,10 @@ export default function ProfilePage() {
                         {formatGenderLabel(activeProfile.gender)}
                       </Badge>
                     </div>
+
+                    {activeProfile.bio && (
+                      <p className="text-sm text-text-muted line-clamp-2">{activeProfile.bio}</p>
+                    )}
 
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-text-muted">
                       <span>@{activeProfile.username}</span>
@@ -276,6 +284,11 @@ export default function ProfilePage() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  <Link href={`/u/${encodeURIComponent(activeProfile.username)}`}>
+                    <Button variant="ghost" size="sm" leftIcon={<ExternalLink className="h-3.5 w-3.5" />}>
+                      Public View
+                    </Button>
+                  </Link>
                   <Link href="/profile/settings">
                     <Button variant="primary" size="sm" leftIcon={<Settings className="h-4 w-4" />}>
                       {t('profile.settingsBtn')}
@@ -341,6 +354,7 @@ export default function ProfilePage() {
                       [
                         { id: 'all', label: t('profile.all'), count: myPins.length, icon: Layers },
                         { id: 'public', label: t('profile.public'), count: publicCount, icon: Globe },
+                        { id: 'preferable', label: 'Preferable', count: preferableCount, icon: Users },
                         { id: 'private', label: t('profile.private'), count: privateCount, icon: Lock },
                       ] as const
                     ).map(tab => {
@@ -397,9 +411,11 @@ export default function ProfilePage() {
                       emptyTitle={
                         pinFilter === 'private'
                           ? 'No private pins yet'
-                          : pinFilter === 'public'
-                            ? 'No public pins yet'
-                            : 'No pins created yet'
+                          : pinFilter === 'preferable'
+                            ? 'No preferable pins yet'
+                            : pinFilter === 'public'
+                              ? 'No public pins yet'
+                              : 'No pins created yet'
                       }
                       emptyDescription="Create a visual Pin, Markdown Note, or Hybrid entry to keep track of your ideas."
                     />
@@ -419,7 +435,7 @@ export default function ProfilePage() {
           setEditingPost(null);
         }}
         title={editingPost ? 'Edit Pin' : 'Create Pin, Note, or Hybrid'}
-        description="Toggle between Public (Community Board) and Private (My Pins only)."
+        description="Choose Public, Preferable (selected users), or Private (My Pins only)."
         size="lg"
       >
         <PostCreator

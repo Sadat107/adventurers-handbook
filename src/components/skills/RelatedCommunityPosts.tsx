@@ -13,7 +13,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Skeleton } from '@/components/ui/Skeleton';
-import { formatRelativeTime, getInitials } from '@/lib/utils';
+import { UserAvatar } from '@/components/ui/UserAvatar';
+import { formatRelativeTime } from '@/lib/utils';
 
 const typeBadgeMeta: Record<PostType, { label: string; icon: React.ReactNode }> = {
   pin: { label: 'Pin', icon: <ImageIcon className="h-3 w-3" /> },
@@ -37,12 +38,12 @@ export function RelatedCommunityPosts({ skillSlug, skillTitle: skillTitleProp }:
   const loadPosts = useCallback(async () => {
     setLoading(true);
     try {
-      const data = await getPublicPosts(skillSlug);
+      const data = await getPublicPosts(skillSlug, user?.id);
       setPosts(data);
     } finally {
       setLoading(false);
     }
-  }, [skillSlug]);
+  }, [skillSlug, user?.id]);
 
   useEffect(() => {
     loadPosts();
@@ -114,7 +115,8 @@ export function RelatedCommunityPosts({ skillSlug, skillTitle: skillTitleProp }:
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {posts.slice(0, 6).map(post => {
                 const authorName =
-                  post.profiles?.full_name || post.profiles?.username || 'Adventurer';
+                  post.profiles?.full_name ||
+                  (post.profiles?.username ? `@${post.profiles.username}` : 'Adventurer');
                 const badgeInfo = typeBadgeMeta[post.type] ?? typeBadgeMeta.note;
 
                 return (
@@ -160,9 +162,13 @@ export function RelatedCommunityPosts({ skillSlug, skillTitle: skillTitleProp }:
 
                       <div className="mt-4 flex items-center justify-between border-t border-border/70 pt-3 text-xs text-text-muted">
                         <span className="flex items-center gap-1.5 truncate">
-                          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary/15 text-[10px] font-bold text-primary">
-                            {getInitials(authorName)}
-                          </span>
+                          <UserAvatar
+                            src={post.profiles?.avatar_url}
+                            name={post.profiles?.full_name}
+                            username={post.profiles?.username}
+                            size="xs"
+                            className="h-5 w-5 text-[10px]"
+                          />
                           <span className="truncate font-medium">{authorName}</span>
                         </span>
                         <span className="inline-flex items-center gap-1">

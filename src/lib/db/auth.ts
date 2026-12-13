@@ -1,17 +1,32 @@
 import { getSupabaseClient, isMockMode } from './client';
+import { getSignedAvatarUrl, removeProfileAvatar } from './storage';
 import { mockProfile } from './mock/mockData';
 import { normalizeThemeId } from '@/config/themes';
 import { normalizeGender } from '@/lib/utils';
-import { UserProfile, Gender, ThemeId } from '@/types';
+import { AvatarVisibility, Gender, ThemeId, UserProfile } from '@/types';
 
 const MOCK_ACCOUNTS_KEY = 'handbook-mock-accounts';
 const MOCK_SESSION_KEY = 'mock-session';
+
+function normalizeAvatarVisibility(value: unknown): AvatarVisibility {
+  if (value === 'public' || value === 'private' || value === 'preferable') {
+    return value;
+  }
+  return 'public';
+}
 
 function sanitizeProfile(profile: UserProfile): UserProfile {
   return {
     ...profile,
     gender: normalizeGender(profile.gender),
     theme: normalizeThemeId(profile.theme),
+    avatar_visibility: normalizeAvatarVisibility(profile.avatar_visibility),
+    show_display_name: profile.show_display_name ?? true,
+    show_bio: profile.show_bio ?? true,
+    show_skills: profile.show_skills ?? true,
+    show_pins: profile.show_pins ?? true,
+    timezone: profile.timezone || 'Asia/Dhaka',
+    prayer_school: profile.prayer_school || 'Hanafi',
   };
 }
 
@@ -36,6 +51,15 @@ function saveMockAccounts(accounts: MockAccountRecord[]) {
   window.localStorage.setItem(MOCK_ACCOUNTS_KEY, JSON.stringify(accounts));
 }
 
+async function attachOwnSignedAvatar(profile: UserProfile): Promise<UserProfile> {
+  const clean = sanitizeProfile(profile);
+  if (clean.avatar_path) {
+    const signed = await getSignedAvatarUrl(clean.avatar_path);
+    return { ...clean, avatar_url: signed ?? clean.avatar_url };
+  }
+  return clean;
+}
+
 export async function signUp(
   email: string,
   password: string,
@@ -52,7 +76,7 @@ export async function signUp(
       return { user: null, error: new Error('An account with this email already exists.') };
     }
     const now = new Date().toISOString();
-    const newProfile: UserProfile = {
+    const newProfile: UserProfile = sanitizeProfile({
       id: `mock-${Date.now()}`,
       username: username || normalizedEmail.split('@')[0],
       full_name: fullName || 'Adventurer',
@@ -61,7 +85,7 @@ export async function signUp(
       theme,
       created_at: now,
       updated_at: now,
-    };
+    });
     saveMockAccounts([...accounts, { email: normalizedEmail, password, profile: newProfile }]);
     if (typeof window !== 'undefined') {
       window.localStorage.setItem(MOCK_SESSION_KEY, JSON.stringify(newProfile));
@@ -88,20 +112,26 @@ export async function signIn(email: string, password: string) {
       if (matched.password !== password) {
         return { session: null, error: new Error('Incorrect password for this demo account.') };
       }
+      const hydrated = await attachOwnSignedAvatar(matched.profile);
       if (typeof window !== 'undefined') {
-        window.localStorage.setItem(MOCK_SESSION_KEY, JSON.stringify(matched.profile));
-        window.localStorage.setItem('adventurers-handbook-theme', matched.profile.theme);
+        window.localStorage.setItem(MOCK_SESSION_KEY, JSON.stringify(hydrated));
+        window.localStorage.setItem('adventurers-handbook-theme', hydrated.theme);
       }
-      return { session: { user: matched.profile }, error: null };
+      return { session: { user: hydrated }, error: null };
     }
-    // Instant demo login for any email when no matching custom mock account exists
-    const fallbackProfile: UserProfile = {
+    const fallbackProfile = await attachOwnSignedAvatar({
       ...mockProfile,
-      id: normalizedEmail === 'demo@handbook.app' ? mockProfile.id : `mock-${normalizedEmail.replace(/[^a-z0-9]/g, '')}`,
+      id:
+        normalizedEmail === 'demo@handbook.app'
+          ? mockProfile.id
+          : `mock-${normalizedEmail.replace(/[^a-z0-9]/g, '')}`,
       email: normalizedEmail,
       username: normalizedEmail.split('@')[0] || mockProfile.username,
-      full_name: normalizedEmail === 'demo@handbook.app' ? mockProfile.full_name : normalizedEmail.split('@')[0],
-    };
+      full_name:
+        normalizedEmail === 'demo@handbook.app'
+          ? mockProfile.full_name
+          : normalizedEmail.split('@')[0],
+    });
     if (typeof window !== 'undefined') {
       window.localStorage.setItem(MOCK_SESSION_KEY, JSON.stringify(fallbackProfile));
     }
@@ -136,13 +166,13 @@ export async function getProfile(userId: string): Promise<UserProfile | null> {
   if (isMockMode) {
     if (typeof window !== 'undefined') {
       const raw = window.localStorage.getItem(MOCK_SESSION_KEY);
-      if (raw) return sanitizeProfile(JSON.parse(raw) as UserProfile);
+      if (raw) return attachOwnSignedAvatar(JSON.parse(raw) as UserProfile);
     }
-    return sanitizeProfile(mockProfile);
+    return attachOwnSignedAvatar(mockProfile);
   }
   const client = getSupabaseClient()!;
   const { data } = await client.from('profiles').select('*').eq('id', userId).single();
-  return data ? sanitizeProfile(data as UserProfile) : null;
+  return data ? attachOwnSignedAvatar(data as UserProfile) : null;
 }
 
 export async function updateProfile(
@@ -153,7 +183,11 @@ export async function updateProfile(
     if (typeof window !== 'undefined') {
       const raw = window.localStorage.getItem(MOCK_SESSION_KEY);
       const current = raw ? (JSON.parse(raw) as UserProfile) : sanitizeProfile(mockProfile);
-      const updated = sanitizeProfile({ ...current, ...updates, updated_at: new Date().toISOString() });
+      const updated = sanitizeProfile({
+        ...current,
+        ...updates,
+        updated_at: new Date().toISOString(),
+      });
       window.localStorage.setItem(MOCK_SESSION_KEY, JSON.stringify(updated));
       const accounts = getMockAccounts();
       const idx = accounts.findIndex(a => a.profile.id === userId);
@@ -168,9 +202,14 @@ export async function updateProfile(
   if (updates.email) {
     await client.auth.updateUser({ email: updates.email }).catch(() => {});
   }
+  const { ...dbUpdates } = updates;
+  // Keep avatar_url null when avatar_path is used so signed URLs are never persisted statically
+  if ('avatar_path' in dbUpdates && dbUpdates.avatar_path !== undefined) {
+    dbUpdates.avatar_url = undefined;
+  }
   const { error } = await client
     .from('profiles')
-    .update({ ...updates, updated_at: new Date().toISOString() })
+    .update({ ...dbUpdates, updated_at: new Date().toISOString() })
     .eq('id', userId);
   return { error: error ? new Error(error.message) : null };
 }
@@ -199,6 +238,7 @@ function clearUserLocalStorage(userId: string) {
 
 export async function deleteAccount(userId: string): Promise<{ error: Error | null }> {
   clearUserLocalStorage(userId);
+  await removeProfileAvatar(userId).catch(() => {});
 
   if (isMockMode) {
     if (typeof window !== 'undefined') {
@@ -218,7 +258,12 @@ export async function deleteAccount(userId: string): Promise<{ error: Error | nu
         // ignore
       }
 
-      ['handbook-mock-bookmarks', 'handbook-mock-likes', 'handbook-mock-progress'].forEach(key => {
+      [
+        'handbook-mock-bookmarks',
+        'handbook-mock-likes',
+        'handbook-mock-progress',
+        'handbook-mock-avatar-shares',
+      ].forEach(key => {
         try {
           const raw = window.localStorage.getItem(key);
           if (raw) {
@@ -238,16 +283,17 @@ export async function deleteAccount(userId: string): Promise<{ error: Error | nu
 
   const client = getSupabaseClient()!;
   try {
+    await client.from('avatar_shares').delete().eq('owner_id', userId);
+    await client.from('post_shares').delete().eq('owner_id', userId);
     await client.from('post_bookmarks').delete().eq('user_id', userId);
     await client.from('post_likes').delete().eq('user_id', userId);
     await client.from('skill_progress').delete().eq('user_id', userId);
     await client.from('posts').delete().eq('user_id', userId);
     const { error: profileErr } = await client.from('profiles').delete().eq('id', userId);
-    // Optional RPC to remove auth.users row if configured in schema.sql
     await client.rpc('delete_own_account').then(() => {}, () => {});
     await client.auth.signOut();
     return { error: profileErr ? new Error(profileErr.message) : null };
   } catch (err) {
-    return { error: err instanceof Error ? err : new Error('Account deletion failed') };
+    return { error: err instanceof Error ? err : new Error('Failed to delete account.') };
   }
 }

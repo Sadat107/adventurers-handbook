@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Calculator,
@@ -20,10 +20,12 @@ import {
   Sparkles,
   Timer,
   UserCheck,
+  Volume2,
+  VolumeX,
   Wind,
   Zap,
 } from 'lucide-react';
-import { PageShell } from '@/components/layout/PageShell';
+import { playTripleChime, stopChimes, unlockTimerAudio } from '@/lib/timerAudio';
 import {
   Card,
   CardContent,
@@ -285,7 +287,7 @@ export function WorkoutBranch() {
     });
   };
 
-  // ================= EXERCISE REST / INTERVAL TIMER (AUDIO-FREE) =================
+  // ================= EXERCISE REST / INTERVAL TIMER =================
   const [timerMode, setTimerMode] = useState<TimerMode>('rest');
   const [restTargetSeconds, setRestTargetSeconds] = useState<number>(60);
   const [workSeconds, setWorkSeconds] = useState<number>(40);
@@ -299,6 +301,17 @@ export function WorkoutBranch() {
   const [timerCompleted, setTimerCompleted] = useState<boolean>(false);
   const [timerLabel, setTimerLabel] = useState<string>('Standard Hypertrophy Rest');
   const [activeTimerZoneId, setActiveTimerZoneId] = useState<HeartRateZoneId | null>(null);
+  const [chimeEnabled, setChimeEnabled] = useState<boolean>(true);
+  const [timerHighlighted, setTimerHighlighted] = useState<boolean>(false);
+
+  const timerCardRef = useRef<HTMLDivElement | null>(null);
+  const highlightTimeoutRef = useRef<number | null>(null);
+  const chimeEnabledRef = useRef<boolean>(true);
+  const secondsLeftRef = useRef<number>(60);
+  const currentRoundRef = useRef<number>(1);
+  const intervalPhaseRef = useRef<IntervalPhase>('work');
+
+  chimeEnabledRef.current = chimeEnabled;
 
   // ================= HEART-RATE ZONE & VMAX CALCULATOR =================
   const [ageInput, setAgeInput] = useState<string>('26');
@@ -350,49 +363,110 @@ export function WorkoutBranch() {
         ? workSeconds
         : intervalRestSeconds;
 
+  const scrollToWorkoutTimer = useCallback(() => {
+    if (highlightTimeoutRef.current !== null) {
+      window.clearTimeout(highlightTimeoutRef.current);
+    }
+    setTimerHighlighted(true);
+    highlightTimeoutRef.current = window.setTimeout(() => {
+      setTimerHighlighted(false);
+      highlightTimeoutRef.current = null;
+    }, 1500);
+
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        timerCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopChimes();
+      if (highlightTimeoutRef.current !== null) {
+        window.clearTimeout(highlightTimeoutRef.current);
+      }
+    };
+  }, []);
+
   useEffect(() => {
     if (!timerRunning) return;
     const id = window.setInterval(() => {
-      setSecondsLeft(prev => {
-        if (prev > 1) return prev - 1;
+      const current = secondsLeftRef.current;
+      if (current > 1) {
+        const next = current - 1;
+        secondsLeftRef.current = next;
+        setSecondsLeft(next);
+        return;
+      }
 
-        if (timerMode === 'rest') {
+      if (timerMode === 'rest') {
+        secondsLeftRef.current = 0;
+        setSecondsLeft(0);
+        setTimerRunning(false);
+        setTimerCompleted(true);
+        if (chimeEnabledRef.current) {
+          stopChimes();
+          playTripleChime();
+        }
+        return;
+      }
+
+      // Interval mode transitions
+      if (intervalPhaseRef.current === 'work') {
+        if (currentRoundRef.current >= totalRounds) {
+          secondsLeftRef.current = 0;
+          setSecondsLeft(0);
           setTimerRunning(false);
           setTimerCompleted(true);
-          return 0;
-        }
-
-        // Interval mode transitions
-        if (intervalPhase === 'work') {
-          if (currentRound >= totalRounds) {
-            setTimerRunning(false);
-            setTimerCompleted(true);
-            return 0;
+          if (chimeEnabledRef.current) {
+            stopChimes();
+            playTripleChime();
           }
-          setIntervalPhase('rest');
-          return intervalRestSeconds;
-        } else {
-          const nextRound = currentRound + 1;
-          setCurrentRound(nextRound);
-          setIntervalPhase('work');
-          return workSeconds;
+          return;
         }
-      });
+        intervalPhaseRef.current = 'rest';
+        secondsLeftRef.current = intervalRestSeconds;
+        setIntervalPhase('rest');
+        setSecondsLeft(intervalRestSeconds);
+        if (chimeEnabledRef.current) {
+          stopChimes();
+          playTripleChime();
+        }
+      } else {
+        const nextRound = currentRoundRef.current + 1;
+        currentRoundRef.current = nextRound;
+        intervalPhaseRef.current = 'work';
+        secondsLeftRef.current = workSeconds;
+        setCurrentRound(nextRound);
+        setIntervalPhase('work');
+        setSecondsLeft(workSeconds);
+        if (chimeEnabledRef.current) {
+          stopChimes();
+          playTripleChime();
+        }
+      }
     }, 1000);
     return () => window.clearInterval(id);
-  }, [timerRunning, timerMode, intervalPhase, currentRound, totalRounds, intervalRestSeconds, workSeconds]);
+  }, [timerRunning, timerMode, totalRounds, intervalRestSeconds, workSeconds]);
 
   const startRestPreset = (seconds: number, label: string) => {
+    unlockTimerAudio();
+    stopChimes();
     setTimerMode('rest');
     setRestTargetSeconds(seconds);
+    secondsLeftRef.current = seconds;
     setSecondsLeft(seconds);
     setTimerLabel(label);
     setActiveTimerZoneId(null);
     setTimerCompleted(false);
     setTimerRunning(true);
+    scrollToWorkoutTimer();
   };
 
   const loadCalculatorPreset = (preset: HrCalculatorTimerPreset) => {
+    unlockTimerAudio();
+    stopChimes();
     setTimerLabel(preset.timerTitle);
     setActiveTimerZoneId(preset.zoneId);
     setTimerCompleted(false);
@@ -401,26 +475,36 @@ export function WorkoutBranch() {
       setWorkSeconds(preset.workSeconds);
       setIntervalRestSeconds(preset.restSeconds);
       setTotalRounds(preset.rounds);
+      currentRoundRef.current = 1;
+      intervalPhaseRef.current = 'work';
+      secondsLeftRef.current = preset.workSeconds;
       setCurrentRound(1);
       setIntervalPhase('work');
       setSecondsLeft(preset.workSeconds);
     } else {
       setTimerMode('rest');
       setRestTargetSeconds(preset.workSeconds);
+      secondsLeftRef.current = preset.workSeconds;
       setSecondsLeft(preset.workSeconds);
     }
     setTimerRunning(true);
+    scrollToWorkoutTimer();
   };
 
   const switchTimerMode = (mode: TimerMode) => {
+    stopChimes();
     setTimerRunning(false);
     setTimerCompleted(false);
     setActiveTimerZoneId(null);
     setTimerMode(mode);
     if (mode === 'rest') {
+      secondsLeftRef.current = restTargetSeconds;
       setSecondsLeft(restTargetSeconds);
       setTimerLabel('Rest Countdown');
     } else {
+      currentRoundRef.current = 1;
+      intervalPhaseRef.current = 'work';
+      secondsLeftRef.current = workSeconds;
       setCurrentRound(1);
       setIntervalPhase('work');
       setSecondsLeft(workSeconds);
@@ -429,11 +513,16 @@ export function WorkoutBranch() {
   };
 
   const resetWorkoutTimer = () => {
+    stopChimes();
     setTimerRunning(false);
     setTimerCompleted(false);
     if (timerMode === 'rest') {
+      secondsLeftRef.current = restTargetSeconds;
       setSecondsLeft(restTargetSeconds);
     } else {
+      currentRoundRef.current = 1;
+      intervalPhaseRef.current = 'work';
+      secondsLeftRef.current = workSeconds;
       setCurrentRound(1);
       setIntervalPhase('work');
       setSecondsLeft(workSeconds);
@@ -441,12 +530,14 @@ export function WorkoutBranch() {
   };
 
   const adjustCustomRest = (delta: number) => {
+    stopChimes();
     const next = Math.max(10, Math.min(1800, restTargetSeconds + delta));
     setTimerRunning(false);
     setTimerCompleted(false);
     setActiveTimerZoneId(null);
     setTimerMode('rest');
     setRestTargetSeconds(next);
+    secondsLeftRef.current = next;
     setSecondsLeft(next);
     setTimerLabel('Custom Rest');
   };
@@ -520,8 +611,7 @@ export function WorkoutBranch() {
   );
 
   return (
-    <PageShell>
-      <div className="space-y-6">
+    <div className="space-y-6">
         {/* Hero Header + Gender-Aware Discreet Track Switcher */}
         <Card className="overflow-hidden border-primary/20 bg-gradient-to-br from-surface via-surface to-primary/5">
           <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
@@ -1196,20 +1286,51 @@ export function WorkoutBranch() {
                 </CardContent>
               </Card>
 
-              {/* Audio-Free Visual Exercise Rest / Interval Timer */}
-              <Card className="border-primary/20">
-                <CardHeader>
-                  <div className="flex items-center justify-between gap-2">
-                    <CardTitle className="flex items-center gap-2 text-base">
-                      <Timer className="h-4 w-4 text-primary" />
-                      Rest &amp; Interval Timer
-                    </CardTitle>
-                    <Badge variant="outline" size="sm">
-                      Silent Visual
-                    </Badge>
-                  </div>
-                  <CardDescription>{timerLabel}</CardDescription>
-                </CardHeader>
+              {/* Exercise Rest / Interval Timer */}
+              <div
+                ref={timerCardRef}
+                className={cn(
+                  'scroll-mt-24 rounded-2xl transition-all duration-300',
+                  timerHighlighted && 'ring-2 ring-primary ring-offset-2 ring-offset-bg',
+                )}
+              >
+                <Card className="border-primary/20">
+                  <CardHeader>
+                    <div className="flex items-center justify-between gap-2">
+                      <CardTitle className="flex items-center gap-2 text-base">
+                        <Timer className="h-4 w-4 text-primary" />
+                        Rest &amp; Interval Timer
+                      </CardTitle>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = !chimeEnabled;
+                          chimeEnabledRef.current = next;
+                          setChimeEnabled(next);
+                          if (next) {
+                            unlockTimerAudio();
+                          } else {
+                            stopChimes();
+                          }
+                        }}
+                        className={cn(
+                          'inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors',
+                          chimeEnabled
+                            ? 'border-primary/30 bg-primary/10 text-primary hover:bg-primary/15'
+                            : 'border-border bg-bg text-text-muted hover:text-text',
+                        )}
+                        aria-pressed={chimeEnabled}
+                      >
+                        {chimeEnabled ? (
+                          <Volume2 className="h-3.5 w-3.5" />
+                        ) : (
+                          <VolumeX className="h-3.5 w-3.5" />
+                        )}
+                        {chimeEnabled ? 'Chime On' : 'Chime Off'}
+                      </button>
+                    </div>
+                    <CardDescription>{timerLabel}</CardDescription>
+                  </CardHeader>
 
                 <CardContent className="space-y-4">
                   {/* Timer Mode Tabs */}
@@ -1346,7 +1467,10 @@ export function WorkoutBranch() {
                           onChange={e => {
                             const v = Math.max(10, Math.min(300, Number(e.target.value) || 40));
                             setWorkSeconds(v);
-                            if (!timerRunning && intervalPhase === 'work') setSecondsLeft(v);
+                            if (!timerRunning && intervalPhase === 'work') {
+                              secondsLeftRef.current = v;
+                              setSecondsLeft(v);
+                            }
                           }}
                           className="w-full rounded-lg border border-border bg-bg px-2 py-1.5 text-text"
                         />
@@ -1361,7 +1485,10 @@ export function WorkoutBranch() {
                           onChange={e => {
                             const v = Math.max(5, Math.min(180, Number(e.target.value) || 20));
                             setIntervalRestSeconds(v);
-                            if (!timerRunning && intervalPhase === 'rest') setSecondsLeft(v);
+                            if (!timerRunning && intervalPhase === 'rest') {
+                              secondsLeftRef.current = v;
+                              setSecondsLeft(v);
+                            }
                           }}
                           className="w-full rounded-lg border border-border bg-bg px-2 py-1.5 text-text"
                         />
@@ -1388,6 +1515,8 @@ export function WorkoutBranch() {
                       variant={timerRunning ? 'secondary' : 'primary'}
                       size="sm"
                       onClick={() => {
+                        unlockTimerAudio();
+                        stopChimes();
                         if (timerCompleted) resetWorkoutTimer();
                         setTimerCompleted(false);
                         setTimerRunning(r => !r);
@@ -1407,6 +1536,7 @@ export function WorkoutBranch() {
                   </div>
                 </CardContent>
               </Card>
+              </div>
             </div>
 
             {/* Right Column: Active Routine Interactive Checklist */}
@@ -1542,8 +1672,7 @@ export function WorkoutBranch() {
             skillTitle={skill?.title ?? 'Workout Program'}
           />
         </div>
-      </div>
-    </PageShell>
+    </div>
   );
 }
 export default WorkoutBranch;

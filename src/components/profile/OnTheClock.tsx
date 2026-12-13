@@ -15,6 +15,13 @@ import {
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
+import {
+  playTripleChime,
+  startMechanicalStopwatchTick,
+  stopChimes,
+  stopMechanicalStopwatchTick,
+  unlockTimerAudio,
+} from '@/lib/timerAudio';
 import { cn } from '@/lib/utils';
 
 type ClockTab = 'stopwatch' | 'timer';
@@ -48,60 +55,50 @@ function formatCountdown(totalSeconds: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
-function playWebAudioChime(): void {
-  if (typeof window === 'undefined') return;
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-
-    const ctx = new AudioCtx();
-    const notes = [880, 1108.73, 1318.51]; // A5 -> C#6 -> E6 gentle triad chime
-
-    notes.forEach((freq, idx) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      const start = ctx.currentTime + idx * 0.14;
-      const stop = start + 0.32;
-
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, start);
-
-      gain.gain.setValueAtTime(0.001, start);
-      gain.gain.exponentialRampToValueAtTime(0.18, start + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, stop);
-
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(start);
-      osc.stop(stop);
-    });
-
-    window.setTimeout(() => {
-      ctx.close().catch(() => {});
-    }, 1200);
-  } catch {
-    // Ignore audio context errors when autoplay is blocked
-  }
-}
-
 export function OnTheClock() {
   const [activeTab, setActiveTab] = useState<ClockTab>('stopwatch');
 
   // ================= STOPWATCH STATE =================
   const [swRunning, setSwRunning] = useState(false);
   const [swElapsedMs, setSwElapsedMs] = useState(0);
+  const [swTickEnabled, setSwTickEnabled] = useState(true);
   const [laps, setLaps] = useState<LapEntry[]>([]);
   const swStartEpochRef = useRef<number | null>(null);
   const swAccumulatedRef = useRef<number>(0);
+
+  useEffect(() => {
+    stopChimes();
+    if (activeTab !== 'stopwatch') {
+      stopMechanicalStopwatchTick();
+    }
+  }, [activeTab]);
+
+  useEffect(() => {
+    return () => {
+      stopChimes();
+      stopMechanicalStopwatchTick();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (swRunning && swTickEnabled && activeTab === 'stopwatch') {
+      startMechanicalStopwatchTick();
+      return () => {
+        stopMechanicalStopwatchTick();
+      };
+    }
+    stopMechanicalStopwatchTick();
+    return undefined;
+  }, [swRunning, swTickEnabled, activeTab]);
 
   useEffect(() => {
     if (!swRunning) return;
     swStartEpochRef.current = performance.now();
     const id = window.setInterval(() => {
       if (swStartEpochRef.current !== null) {
-        setSwElapsedMs(swAccumulatedRef.current + (performance.now() - swStartEpochRef.current));
+        const nextElapsed =
+          swAccumulatedRef.current + (performance.now() - swStartEpochRef.current);
+        setSwElapsedMs(nextElapsed);
       }
     }, 31);
     return () => {
@@ -110,7 +107,9 @@ export function OnTheClock() {
   }, [swRunning]);
 
   const handleSwToggle = () => {
+    unlockTimerAudio();
     if (swRunning) {
+      stopMechanicalStopwatchTick();
       if (swStartEpochRef.current !== null) {
         swAccumulatedRef.current += performance.now() - swStartEpochRef.current;
         setSwElapsedMs(swAccumulatedRef.current);
@@ -118,6 +117,9 @@ export function OnTheClock() {
       swStartEpochRef.current = null;
       setSwRunning(false);
     } else {
+      if (swTickEnabled && activeTab === 'stopwatch') {
+        startMechanicalStopwatchTick();
+      }
       setSwRunning(true);
     }
   };
@@ -134,6 +136,7 @@ export function OnTheClock() {
   };
 
   const handleSwReset = () => {
+    stopMechanicalStopwatchTick();
     setSwRunning(false);
     swStartEpochRef.current = null;
     swAccumulatedRef.current = 0;
@@ -151,35 +154,56 @@ export function OnTheClock() {
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
 
   const chimePlayedRef = useRef<boolean>(false);
+  const timerSecondsLeftRef = useRef<number>(timerSecondsLeft);
+  const soundEnabledRef = useRef<boolean>(soundEnabled);
 
-  const triggerChime = useCallback(() => {
-    if (soundEnabled && !chimePlayedRef.current) {
-      chimePlayedRef.current = true;
-      playWebAudioChime();
+  useEffect(() => {
+    timerSecondsLeftRef.current = timerSecondsLeft;
+  }, [timerSecondsLeft]);
+
+  useEffect(() => {
+    soundEnabledRef.current = soundEnabled;
+    if (!soundEnabled) {
+      stopChimes();
     }
   }, [soundEnabled]);
+
+  const triggerChime = useCallback(() => {
+    if (soundEnabledRef.current && !chimePlayedRef.current) {
+      chimePlayedRef.current = true;
+      playTripleChime();
+    }
+  }, []);
 
   useEffect(() => {
     if (!timerRunning) return;
     const id = window.setInterval(() => {
-      setTimerSecondsLeft(prev => {
-        if (prev > 1) return prev - 1;
+      const current = timerSecondsLeftRef.current;
+      if (current > 1) {
+        const next = current - 1;
+        timerSecondsLeftRef.current = next;
+        setTimerSecondsLeft(next);
+      } else {
+        timerSecondsLeftRef.current = 0;
+        setTimerSecondsLeft(0);
         setTimerRunning(false);
         setTimerFinished(true);
         triggerChime();
-        return 0;
-      });
+      }
     }, 1000);
     return () => window.clearInterval(id);
   }, [timerRunning, triggerChime]);
 
   const applyTimerConfig = (mins: number, secs: number, autoStart = false) => {
+    unlockTimerAudio();
+    stopChimes();
     const cleanMins = Math.max(0, Math.min(180, Math.floor(mins)));
     const cleanSecs = Math.max(0, Math.min(59, Math.floor(secs)));
     const total = Math.max(1, cleanMins * 60 + cleanSecs);
     setCustomMinutes(cleanMins);
     setCustomSeconds(cleanSecs);
     setTimerDurationSeconds(total);
+    timerSecondsLeftRef.current = total;
     setTimerSecondsLeft(total);
     setTimerFinished(false);
     chimePlayedRef.current = false;
@@ -187,7 +211,10 @@ export function OnTheClock() {
   };
 
   const handleTimerToggle = () => {
+    unlockTimerAudio();
+    stopChimes();
     if (timerSecondsLeft === 0) {
+      timerSecondsLeftRef.current = timerDurationSeconds;
       setTimerSecondsLeft(timerDurationSeconds);
       setTimerFinished(false);
       chimePlayedRef.current = false;
@@ -200,9 +227,11 @@ export function OnTheClock() {
   };
 
   const handleTimerReset = () => {
+    stopChimes();
     setTimerRunning(false);
     setTimerFinished(false);
     chimePlayedRef.current = false;
+    timerSecondsLeftRef.current = timerDurationSeconds;
     setTimerSecondsLeft(timerDurationSeconds);
   };
 
@@ -267,9 +296,34 @@ export function OnTheClock() {
           <div className="space-y-4">
             {/* Digital Readout */}
             <div className="rounded-2xl border border-border bg-bg p-6 text-center">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">
-                Elapsed Time (MM:SS.ms)
-              </span>
+              <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-text-muted">
+                <span>Elapsed Time (MM:SS.ms)</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    unlockTimerAudio();
+                    setSwTickEnabled(prev => {
+                      const next = !prev;
+                      if (!next) stopMechanicalStopwatchTick();
+                      return next;
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-medium text-text-muted hover:bg-surface hover:text-text"
+                  title={swTickEnabled ? 'Mute mechanical stopwatch tick' : 'Enable mechanical stopwatch tick'}
+                >
+                  {swTickEnabled ? (
+                    <>
+                      <Volume2 className="h-3.5 w-3.5 text-primary" />
+                      Tick On
+                    </>
+                  ) : (
+                    <>
+                      <VolumeX className="h-3.5 w-3.5" />
+                      Tick Off
+                    </>
+                  )}
+                </button>
+              </div>
               <div className="mt-2 font-mono text-4xl font-bold tabular-nums tracking-tight text-text sm:text-5xl">
                 {formatStopwatch(swElapsedMs)}
               </div>
@@ -349,7 +403,14 @@ export function OnTheClock() {
                 </span>
                 <button
                   type="button"
-                  onClick={() => setSoundEnabled(s => !s)}
+                  onClick={() => {
+                    unlockTimerAudio();
+                    setSoundEnabled(s => {
+                      const next = !s;
+                      if (!next) stopChimes();
+                      return next;
+                    });
+                  }}
                   className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-medium text-text-muted hover:bg-surface hover:text-text"
                   title={soundEnabled ? 'Mute chime' : 'Enable chime'}
                 >
@@ -361,7 +422,7 @@ export function OnTheClock() {
                   ) : (
                     <>
                       <VolumeX className="h-3.5 w-3.5" />
-                      Muted
+                      Chime Off
                     </>
                   )}
                 </button>

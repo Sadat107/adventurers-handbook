@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import Link from 'next/link';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
@@ -14,13 +15,17 @@ import {
   Pencil,
   StickyNote,
   Trash2,
+  Users,
 } from 'lucide-react';
-import { Post } from '@/types';
+import { Post, PostVisibility, ShareRecipient } from '@/types';
 import { getSkill } from '@/config/skills';
+import { getPostShareRecipients } from '@/lib/db/privacy';
+import { formatRecipientLabel } from '@/components/board/RecipientPicker';
 import { Modal } from '@/components/ui/Modal';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
-import { cn, formatDate, getInitials } from '@/lib/utils';
+import { UserAvatar } from '@/components/ui/UserAvatar';
+import { cn, formatDate } from '@/lib/utils';
 
 export interface PostModalProps {
   post: Post;
@@ -46,9 +51,31 @@ export function PostModal({
   onToggleLike,
 }: PostModalProps) {
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [recipients, setRecipients] = useState<ShareRecipient[]>([]);
 
   const skill = post.skill_tag ? getSkill(post.skill_tag) : undefined;
-  const authorName = post.profiles?.full_name || post.profiles?.username || 'Adventurer';
+  const visibility: PostVisibility =
+    post.visibility ?? (post.is_public && !post.is_private ? 'public' : 'private');
+  const authorName =
+    post.profiles?.full_name ||
+    (post.profiles?.username ? `@${post.profiles.username}` : 'Adventurer');
+  const authorHref = post.profiles?.username
+    ? `/u/${encodeURIComponent(post.profiles.username)}`
+    : undefined;
+
+  useEffect(() => {
+    if (!isOwner || visibility !== 'preferable') {
+      setRecipients([]);
+      return;
+    }
+    let cancelled = false;
+    getPostShareRecipients(post.id, post.user_id).then(list => {
+      if (!cancelled) setRecipients(list);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOwner, visibility, post.id, post.user_id]);
 
   const TypeIcon =
     post.type === 'pin' ? ImageIcon : post.type === 'hybrid' ? Layers : StickyNote;
@@ -61,20 +88,25 @@ export function PostModal({
         {/* Badges & Author Metadata */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
           <div className="flex items-center gap-2.5 min-w-0">
-            {post.profiles?.avatar_url ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={post.profiles.avatar_url}
-                alt={authorName}
-                className="h-9 w-9 shrink-0 rounded-full border border-border object-cover"
-              />
-            ) : (
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary/15 text-xs font-bold text-primary border border-primary/25">
-                {getInitials(authorName)}
-              </span>
-            )}
+            <UserAvatar
+              src={post.profiles?.avatar_url}
+              name={post.profiles?.full_name}
+              username={post.profiles?.username}
+              size="md"
+              className="h-9 w-9 rounded-full"
+            />
             <div className="min-w-0">
-              <p className="truncate text-sm font-semibold text-text">{authorName}</p>
+              {authorHref ? (
+                <Link
+                  href={authorHref}
+                  onClick={onClose}
+                  className="block truncate text-sm font-semibold text-text hover:text-primary hover:underline"
+                >
+                  {authorName}
+                </Link>
+              ) : (
+                <p className="truncate text-sm font-semibold text-text">{authorName}</p>
+              )}
               <p className="text-xs text-text-muted">
                 {post.profiles?.username ? `@${post.profiles.username} • ` : ''}
                 {formatDate(post.created_at)}
@@ -92,12 +124,75 @@ export function PostModal({
                 {skill.title}
               </Badge>
             )}
-            <Badge variant={post.is_public ? 'success' : 'warning'} size="sm">
-              {post.is_public ? <Globe className="h-3 w-3" /> : <Lock className="h-3 w-3" />}
-              {post.is_public ? 'Public' : 'Private'}
+            <Badge
+              variant={
+                visibility === 'public'
+                  ? 'success'
+                  : visibility === 'preferable'
+                    ? 'accent'
+                    : 'warning'
+              }
+              size="sm"
+            >
+              {visibility === 'public' ? (
+                <Globe className="h-3 w-3" />
+              ) : visibility === 'preferable' ? (
+                <Users className="h-3 w-3" />
+              ) : (
+                <Lock className="h-3 w-3" />
+              )}
+              {visibility === 'public'
+                ? 'Public'
+                : visibility === 'preferable'
+                  ? 'Preferable'
+                  : 'Private'}
             </Badge>
           </div>
         </div>
+
+        {/* Owner View of Preferable Share Recipients */}
+        {isOwner && visibility === 'preferable' && (
+          <div className="rounded-2xl border border-border bg-bg/60 p-3.5 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-text">
+                <Users className="h-3.5 w-3.5 text-accent" />
+                Shared with ({recipients.length})
+              </span>
+              {onEdit && (
+                <button
+                  type="button"
+                  onClick={() => onEdit(post)}
+                  className="text-xs font-medium text-primary hover:underline"
+                >
+                  Edit Recipients
+                </button>
+              )}
+            </div>
+            {recipients.length === 0 ? (
+              <p className="text-xs text-text-muted">
+                No recipients currently selected. Click Edit Recipients to add adventurers.
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {recipients.map(r => (
+                  <span
+                    key={r.id}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-2.5 py-1 text-xs text-text"
+                  >
+                    <UserAvatar
+                      src={r.avatar_url}
+                      name={r.display_name}
+                      username={r.username}
+                      size="xs"
+                      className="h-4 w-4 text-[8px]"
+                    />
+                    {formatRecipientLabel(r)}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Full Image */}
         {post.image_url && (

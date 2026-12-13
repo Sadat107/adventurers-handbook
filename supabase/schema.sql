@@ -11,7 +11,17 @@ create table if not exists public.profiles (
   username text unique not null,
   full_name text not null default 'Adventurer',
   email text,
+  bio text,
   avatar_url text,
+  avatar_path text,
+  avatar_visibility text not null default 'public'
+    check (avatar_visibility in ('public', 'private', 'preferable')),
+  show_display_name boolean not null default true,
+  show_bio boolean not null default true,
+  show_skills boolean not null default true,
+  show_pins boolean not null default true,
+  timezone text not null default 'Asia/Dhaka',
+  prayer_school text not null default 'Hanafi',
   gender text not null default 'prefer_not_to_say'
     check (gender in ('male', 'female', 'prefer_not_to_say')),
   theme text not null default 'off-white'
@@ -111,7 +121,14 @@ alter table public.skill_progress enable row level security;
 drop policy if exists "Users can view own skill progress" on public.skill_progress;
 create policy "Users can view own skill progress"
   on public.skill_progress for select
-  using (auth.uid() = user_id);
+  using (
+    auth.uid() = user_id
+    or exists (
+      select 1 from public.profiles p
+      where p.id = skill_progress.user_id
+        and p.show_skills = true
+    )
+  );
 
 drop policy if exists "Users can insert own skill progress" on public.skill_progress;
 create policy "Users can insert own skill progress"
@@ -141,6 +158,8 @@ create table if not exists public.posts (
   skill_tag text
     check (skill_tag is null or skill_tag in ('calligraphy', 'quranic-arabic', 'workout', 'culinary', 'painting-sketching')),
   tags text[] not null default '{}',
+  visibility text not null default 'public'
+    check (visibility in ('public', 'private', 'preferable')),
   is_public boolean not null default true,
   likes_count integer not null default 0,
   created_at timestamptz not null default now(),
@@ -150,18 +169,114 @@ create table if not exists public.posts (
 create index if not exists idx_posts_public_created
   on public.posts (is_public, created_at desc);
 
+create index if not exists idx_posts_visibility_created
+  on public.posts (visibility, created_at desc);
+
 create index if not exists idx_posts_user_created
   on public.posts (user_id, created_at desc);
 
 create index if not exists idx_posts_skill_tag
   on public.posts (skill_tag);
 
+create or replace function public.sync_post_visibility()
+returns trigger
+language plpgsql
+as $$
+begin
+  if tg_op = 'INSERT' then
+    if new.visibility is not null then
+      new.is_public := (new.visibility = 'public');
+    elsif new.is_public is not null then
+      new.visibility := case when new.is_public then 'public' else 'private' end;
+    else
+      new.visibility := 'public';
+      new.is_public := true;
+    end if;
+  elsif tg_op = 'UPDATE' then
+    if new.visibility is distinct from old.visibility then
+      new.is_public := (new.visibility = 'public');
+    elsif new.is_public is distinct from old.is_public then
+      new.visibility := case when new.is_public then 'public' else 'private' end;
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_sync_post_visibility on public.posts;
+create trigger trg_sync_post_visibility
+  before insert or update on public.posts
+  for each row execute function public.sync_post_visibility();
+
+create table if not exists public.post_shares (
+  id uuid primary key default gen_random_uuid(),
+  post_id uuid not null references public.posts (id) on delete cascade,
+  owner_id uuid not null references public.profiles (id) on delete cascade,
+  shared_with_user_id uuid not null references public.profiles (id) on delete cascade,
+  created_at timestamptz not null default now(),
+  unique (post_id, shared_with_user_id)
+);
+
+alter table public.post_shares enable row level security;
+
+drop policy if exists "Owners and recipients can view post shares" on public.post_shares;
+create policy "Owners and recipients can view post shares"
+  on public.post_shares for select
+  using (auth.uid() = owner_id or auth.uid() = shared_with_user_id);
+
+drop policy if exists "Owners can insert post shares" on public.post_shares;
+create policy "Owners can insert post shares"
+  on public.post_shares for insert
+  with check (auth.uid() = owner_id);
+
+drop policy if exists "Owners can delete post shares" on public.post_shares;
+create policy "Owners can delete post shares"
+  on public.post_shares for delete
+  using (auth.uid() = owner_id);
+
+create table if not exists public.avatar_shares (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null references public.profiles (id) on delete cascade,
+  shared_with_user_id uuid not null references public.profiles (id) on delete cascade,
+  created_at timestamptz not null default now(),
+  unique (owner_id, shared_with_user_id)
+);
+
+alter table public.avatar_shares enable row level security;
+
+drop policy if exists "Owners and recipients can view avatar shares" on public.avatar_shares;
+create policy "Owners and recipients can view avatar shares"
+  on public.avatar_shares for select
+  using (auth.uid() = owner_id or auth.uid() = shared_with_user_id);
+
+drop policy if exists "Owners can insert avatar shares" on public.avatar_shares;
+create policy "Owners can insert avatar shares"
+  on public.avatar_shares for insert
+  with check (auth.uid() = owner_id);
+
+drop policy if exists "Owners can delete avatar shares" on public.avatar_shares;
+create policy "Owners can delete avatar shares"
+  on public.avatar_shares for delete
+  using (auth.uid() = owner_id);
+
 alter table public.posts enable row level security;
 
 drop policy if exists "Public posts or owner posts are readable" on public.posts;
-create policy "Public posts or owner posts are readable"
+drop policy if exists "Visible posts are readable" on public.posts;
+create policy "Visible posts are readable"
   on public.posts for select
-  using (is_public = true or auth.uid() = user_id);
+  using (
+    visibility = 'public'
+    or auth.uid() = user_id
+    or (
+      visibility = 'preferable'
+      and exists (
+        select 1 from public.post_shares ps
+        where ps.post_id = posts.id
+          and ps.shared_with_user_id = auth.uid()
+      )
+    )
+  );
 
 drop policy if exists "Authenticated users can create own posts" on public.posts;
 create policy "Authenticated users can create own posts"
@@ -338,3 +453,80 @@ $$;
 
 revoke all on function public.delete_own_account() from public;
 grant execute on function public.delete_own_account() to authenticated;
+
+-- 9. PRIVATE AVATARS BUCKET & VISIBILITY RPC ---------------------------------
+create or replace function public.can_view_avatar(target_user_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1
+    from public.profiles p
+    where p.id = target_user_id
+      and (
+        p.id = auth.uid()
+        or p.avatar_visibility = 'public'
+        or (
+          p.avatar_visibility = 'preferable'
+          and auth.uid() is not null
+          and exists (
+            select 1
+            from public.avatar_shares s
+            where s.owner_id = p.id
+              and s.shared_with_user_id = auth.uid()
+          )
+        )
+      )
+  );
+$$;
+
+revoke all on function public.can_view_avatar(uuid) from public;
+grant execute on function public.can_view_avatar(uuid) to anon, authenticated;
+
+insert into storage.buckets (id, name, public)
+values ('avatars', 'avatars', false)
+on conflict (id) do update set public = false;
+
+drop policy if exists "Authorized viewers can read private avatars" on storage.objects;
+create policy "Authorized viewers can read private avatars"
+  on storage.objects for select
+  to authenticated, anon
+  using (
+    bucket_id = 'avatars'
+    and (storage.foldername(name))[1] ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    and public.can_view_avatar(((storage.foldername(name))[1])::uuid)
+  );
+
+drop policy if exists "Users can upload own avatar" on storage.objects;
+create policy "Users can upload own avatar"
+  on storage.objects for insert
+  to authenticated
+  with check (
+    bucket_id = 'avatars'
+    and auth.uid()::text = (storage.foldername(name))[1]
+  );
+
+drop policy if exists "Users can update own avatar" on storage.objects;
+create policy "Users can update own avatar"
+  on storage.objects for update
+  to authenticated
+  using (
+    bucket_id = 'avatars'
+    and auth.uid()::text = (storage.foldername(name))[1]
+  )
+  with check (
+    bucket_id = 'avatars'
+    and auth.uid()::text = (storage.foldername(name))[1]
+  );
+
+drop policy if exists "Users can delete own avatar" on storage.objects;
+create policy "Users can delete own avatar"
+  on storage.objects for delete
+  to authenticated
+  using (
+    bucket_id = 'avatars'
+    and auth.uid()::text = (storage.foldername(name))[1]
+  );

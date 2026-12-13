@@ -10,7 +10,6 @@ import {
   LayoutGrid,
   LogIn,
   LogOut,
-  Navigation,
   Palette,
   PlusCircle,
   Settings,
@@ -23,7 +22,8 @@ import { useToastContext } from '@/components/ui/Toast';
 import { Badge } from '@/components/ui/Badge';
 import { BrandLogo } from '@/components/ui/BrandLogo';
 import { Button } from '@/components/ui/Button';
-import { cn, getInitials } from '@/lib/utils';
+import { UserAvatar } from '@/components/ui/UserAvatar';
+import { cn } from '@/lib/utils';
 
 export function Navbar() {
   const pathname = usePathname();
@@ -36,7 +36,6 @@ export function Navbar() {
   const navLinks = [
     { href: '/', label: t('nav.home'), icon: Home },
     { href: '/skills', label: t('nav.skills'), icon: Compass },
-    { href: '/presence', label: t('nav.presence'), icon: Navigation },
     { href: '/board', label: t('nav.board'), icon: LayoutGrid },
     { href: '/board?create=1', label: t('nav.addPin'), icon: PlusCircle },
   ];
@@ -226,18 +225,12 @@ export function Navbar() {
                 )}
                 title="Profile & Settings"
               >
-                {user.avatar_url ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={user.avatar_url}
-                    alt={user.full_name || user.username}
-                    className="h-8 w-8 rounded-full object-cover border border-border"
-                  />
-                ) : (
-                  <span className="flex h-8 w-8 items-center justify-center rounded-full bg-primary/15 text-xs font-bold text-primary border border-primary/25">
-                    {getInitials(user.full_name || user.username || 'A')}
-                  </span>
-                )}
+                <UserAvatar
+                  src={user.avatar_url}
+                  name={user.full_name}
+                  username={user.username}
+                  size="sm"
+                />
                 <span className="hidden lg:inline max-w-[140px] truncate">
                   {user.full_name || user.username}
                 </span>

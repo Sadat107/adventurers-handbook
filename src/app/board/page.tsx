@@ -13,6 +13,7 @@ import {
   Plus,
   Search,
   StickyNote,
+  Users,
   X,
 } from 'lucide-react';
 import { Post, PostType } from '@/types';
@@ -20,6 +21,7 @@ import { skills } from '@/config/skills';
 import {
   deletePost,
   getPosts,
+  getSharedWithMePosts,
   getUserBookmarks,
   getUserLikedPosts,
   togglePostBookmark,
@@ -37,7 +39,7 @@ import { Button } from '@/components/ui/Button';
 import { CardSkeleton } from '@/components/ui/Skeleton';
 import { cn } from '@/lib/utils';
 
-type BoardTab = 'community' | 'saved';
+type BoardTab = 'community' | 'shared' | 'saved';
 
 function BoardContent() {
   const router = useRouter();
@@ -45,7 +47,8 @@ function BoardContent() {
   const initialSkill = searchParams.get('skill') || 'all';
   const tabParam = searchParams.get('tab');
   const createParam = searchParams.get('create');
-  const initialTab: BoardTab = tabParam === 'saved' ? 'saved' : 'community';
+  const initialTab: BoardTab =
+    tabParam === 'saved' ? 'saved' : tabParam === 'shared' ? 'shared' : 'community';
 
   const { user, loading: authLoading, isMockMode } = useAuth();
   const { t } = useLanguage();
@@ -58,6 +61,7 @@ function BoardContent() {
   const [searchQuery, setSearchQuery] = useState('');
 
   const [publicPosts, setPublicPosts] = useState<Post[]>([]);
+  const [sharedPosts, setSharedPosts] = useState<Post[]>([]);
   const [bookmarkedIds, setBookmarkedIds] = useState<string[]>([]);
   const [likedIds, setLikedIds] = useState<string[]>([]);
   const [loadingPosts, setLoadingPosts] = useState(true);
@@ -86,13 +90,15 @@ function BoardContent() {
   const loadBoardData = useCallback(async () => {
     setLoadingPosts(true);
     try {
-      const [pub, bookmarks, likes] = await Promise.all([
-        getPosts(),
+      const [pub, shared, bookmarks, likes] = await Promise.all([
+        getPosts(undefined, effectiveUserId),
+        effectiveUserId ? getSharedWithMePosts(effectiveUserId) : Promise.resolve([]),
         effectiveUserId ? getUserBookmarks(effectiveUserId) : Promise.resolve([]),
         effectiveUserId ? getUserLikedPosts(effectiveUserId) : Promise.resolve([]),
       ]);
-      // Strictly keep ONLY public posts on /board
-      setPublicPosts(pub.filter(p => p.is_public && !p.is_private));
+      // Strictly keep ONLY public posts in Community Feed
+      setPublicPosts(pub.filter(p => (p.visibility ?? (p.is_public ? 'public' : 'private')) === 'public'));
+      setSharedPosts(shared);
       setBookmarkedIds(bookmarks);
       setLikedIds(likes);
     } catch {
@@ -177,6 +183,7 @@ function BoardContent() {
       return;
     }
     setPublicPosts(prev => prev.filter(p => p.id !== postId));
+    setSharedPosts(prev => prev.filter(p => p.id !== postId));
     addToast('info', 'Post deleted', 'Your post has been removed.');
   };
 
@@ -201,7 +208,8 @@ function BoardContent() {
   const handleCreatorSuccess = (savedPost?: Post) => {
     closeCreatorModal();
     if (savedPost) {
-      if (savedPost.is_public && !savedPost.is_private) {
+      const vis = savedPost.visibility ?? (savedPost.is_public ? 'public' : 'private');
+      if (vis === 'public') {
         setPublicPosts(prev => {
           const exists = prev.some(p => p.id === savedPost.id);
           return exists ? prev.map(p => (p.id === savedPost.id ? savedPost : p)) : [savedPost, ...prev];
@@ -213,12 +221,13 @@ function BoardContent() {
           setSelectedType('all');
         }
       } else {
-        // Private pins must never appear on /board
         setPublicPosts(prev => prev.filter(p => p.id !== savedPost.id));
         addToast(
           'info',
-          'Saved as Private',
-          'Private pins appear only in Profile → My Pins.',
+          vis === 'preferable' ? 'Saved as Preferable' : 'Saved as Private',
+          vis === 'preferable'
+            ? 'Visible to your chosen recipients & under Profile → My Pins.'
+            : 'Private pins appear only in Profile → My Pins.',
         );
       }
     } else {
@@ -227,12 +236,18 @@ function BoardContent() {
   };
 
   const basePosts = useMemo(() => {
-    const strictlyPublic = publicPosts.filter(p => p.is_public && !p.is_private);
+    const strictlyPublic = publicPosts.filter(
+      p => (p.visibility ?? (p.is_public ? 'public' : 'private')) === 'public',
+    );
+    if (activeTab === 'shared') {
+      return sharedPosts;
+    }
     if (activeTab === 'saved') {
-      return strictlyPublic.filter(p => bookmarkedIds.includes(p.id));
+      const merged = [...strictlyPublic, ...sharedPosts];
+      return merged.filter(p => bookmarkedIds.includes(p.id));
     }
     return strictlyPublic;
-  }, [activeTab, publicPosts, bookmarkedIds]);
+  }, [activeTab, publicPosts, sharedPosts, bookmarkedIds]);
 
   const filteredPosts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -263,16 +278,23 @@ function BoardContent() {
   }[] = [
     { id: 'community', label: t('board.publicFeed'), icon: Globe, count: publicPosts.length },
     {
+      id: 'shared',
+      label: 'Shared with Me',
+      icon: Users,
+      count: sharedPosts.length,
+    },
+    {
       id: 'saved',
       label: t('board.saved'),
       icon: Bookmark,
       count: effectiveUserId
-        ? publicPosts.filter(p => bookmarkedIds.includes(p.id)).length
+        ? [...publicPosts, ...sharedPosts].filter(p => bookmarkedIds.includes(p.id)).length
         : 0,
     },
   ];
 
-  const requiresSignInForTab = !authLoading && !effectiveUserId && activeTab === 'saved';
+  const requiresSignInForTab =
+    !authLoading && !effectiveUserId && (activeTab === 'saved' || activeTab === 'shared');
 
   return (
     <PageShell>
@@ -446,9 +468,15 @@ function BoardContent() {
           </div>
         ) : requiresSignInForTab ? (
           <div className="rounded-2xl border border-border bg-surface px-6 py-12 text-center">
-            <h2 className="text-lg font-semibold text-text">Sign in to view Saved posts</h2>
+            <h2 className="text-lg font-semibold text-text">
+              {activeTab === 'shared'
+                ? 'Sign in to view Preferable posts shared with you'
+                : 'Sign in to view Saved posts'}
+            </h2>
             <p className="mx-auto mt-1.5 max-w-md text-sm text-text-muted">
-              Keep your bookmarked pins and guides synced across your devices.
+              {activeTab === 'shared'
+                ? 'Entries shared directly with your account by other adventurers appear here.'
+                : 'Keep your bookmarked pins and guides synced across your devices.'}
             </p>
             <div className="mt-5 flex justify-center">
               <Link href="/auth">
@@ -469,12 +497,18 @@ function BoardContent() {
             onEdit={openEditModal}
             onDelete={handleDeletePost}
             emptyTitle={
-              activeTab === 'saved' ? 'No saved public posts yet' : 'No matching public posts'
+              activeTab === 'saved'
+                ? 'No saved posts yet'
+                : activeTab === 'shared'
+                  ? 'Nothing shared with you yet'
+                  : 'No matching public posts'
             }
             emptyDescription={
               activeTab === 'saved'
-                ? 'Click the bookmark icon on any public Pin, Note, or Hybrid post to save it here.'
-                : 'Try clearing your search or selecting another skill branch.'
+                ? 'Click the bookmark icon on any Pin, Note, or Hybrid post to save it here.'
+                : activeTab === 'shared'
+                  ? 'When fellow adventurers share a Preferable post with you, it will appear here.'
+                  : 'Try clearing your search or selecting another skill branch.'
             }
           />
         )}

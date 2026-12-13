@@ -149,16 +149,22 @@ export function ProfileChecklist({ userId }: ProfileChecklistProps) {
 
       <CardContent className="flex-1 space-y-5">
         {/* Add Task Input */}
-        <form onSubmit={handleAddTask} className="flex gap-2">
+        <form onSubmit={handleAddTask} className="w-full max-w-full flex items-center gap-2">
           <input
             type="text"
             value={newTaskText}
             onChange={e => setNewTaskText(e.target.value)}
             placeholder="Add a task for today..."
             aria-label="New task"
-            className="flex-1 rounded-xl border border-border bg-bg px-3.5 py-2 text-sm text-text placeholder:text-text-muted focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+            className="flex-1 min-w-0 w-full rounded-xl border border-border bg-bg px-3.5 py-2 text-sm text-text placeholder:text-text-muted focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
           />
-          <Button type="submit" variant="primary" size="sm" leftIcon={<Plus className="h-4 w-4" />}>
+          <Button
+            type="submit"
+            variant="primary"
+            size="sm"
+            className="shrink-0 whitespace-nowrap"
+            leftIcon={<Plus className="h-4 w-4 shrink-0" />}
+          >
             Add
           </Button>
         </form>

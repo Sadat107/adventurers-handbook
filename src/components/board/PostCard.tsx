@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import Link from 'next/link';
 import { motion } from 'framer-motion';
 import {
   Bookmark,
@@ -13,11 +14,13 @@ import {
   Pencil,
   StickyNote,
   Trash2,
+  Users,
 } from 'lucide-react';
-import { Post, PostType } from '@/types';
+import { Post, PostType, PostVisibility } from '@/types';
 import { getSkill } from '@/config/skills';
 import { Badge } from '@/components/ui/Badge';
-import { cn, formatRelativeTime, getInitials } from '@/lib/utils';
+import { UserAvatar } from '@/components/ui/UserAvatar';
+import { cn, formatRelativeTime } from '@/lib/utils';
 
 export interface PostCardProps {
   post: Post;
@@ -69,7 +72,14 @@ export function PostCard({
   const meta = typeMeta[post.type] ?? typeMeta.note;
   const TypeIcon = meta.icon;
   const skill = post.skill_tag ? getSkill(post.skill_tag) : undefined;
-  const authorName = post.profiles?.full_name || post.profiles?.username || 'Adventurer';
+  const visibility: PostVisibility =
+    post.visibility ?? (post.is_public && !post.is_private ? 'public' : 'private');
+  const authorName =
+    post.profiles?.full_name ||
+    (post.profiles?.username ? `@${post.profiles.username}` : 'Adventurer');
+  const authorHref = post.profiles?.username
+    ? `/u/${encodeURIComponent(post.profiles.username)}`
+    : undefined;
   const previewText = post.content ? stripMarkdownPreview(post.content) : '';
 
   return (
@@ -134,16 +144,34 @@ export function PostCard({
           </div>
 
           <span
-            title={post.is_public ? 'Public post' : 'Private post'}
+            title={
+              visibility === 'public'
+                ? 'Public post'
+                : visibility === 'preferable'
+                  ? 'Preferable — shared with selected users'
+                  : 'Private post'
+            }
             className={cn(
               'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium',
-              post.is_public
+              visibility === 'public'
                 ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                : 'bg-amber-500/10 text-amber-600 dark:text-amber-400',
+                : visibility === 'preferable'
+                  ? 'bg-accent/15 text-accent'
+                  : 'bg-amber-500/10 text-amber-600 dark:text-amber-400',
             )}
           >
-            {post.is_public ? <Globe className="h-3 w-3" /> : <Lock className="h-3 w-3" />}
-            {post.is_public ? 'Public' : 'Private'}
+            {visibility === 'public' ? (
+              <Globe className="h-3 w-3" />
+            ) : visibility === 'preferable' ? (
+              <Users className="h-3 w-3" />
+            ) : (
+              <Lock className="h-3 w-3" />
+            )}
+            {visibility === 'public'
+              ? 'Public'
+              : visibility === 'preferable'
+                ? 'Preferable'
+                : 'Private'}
           </span>
         </div>
 
@@ -180,24 +208,39 @@ export function PostCard({
 
         {/* Footer: Author & Actions */}
         <div className="mt-4 flex items-center justify-between gap-2 border-t border-border pt-3">
-          <div className="flex items-center gap-2 min-w-0">
-            {post.profiles?.avatar_url ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={post.profiles.avatar_url}
-                alt={authorName}
-                className="h-6 w-6 shrink-0 rounded-full object-cover border border-border"
+          {authorHref ? (
+            <Link
+              href={authorHref}
+              onClick={e => e.stopPropagation()}
+              className="flex items-center gap-2 min-w-0 rounded-lg py-0.5 pr-1 transition-colors hover:text-primary"
+            >
+              <UserAvatar
+                src={post.profiles?.avatar_url}
+                name={post.profiles?.full_name}
+                username={post.profiles?.username}
+                size="xs"
               />
-            ) : (
-              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/15 text-[10px] font-bold text-primary">
-                {getInitials(authorName)}
-              </span>
-            )}
-            <div className="min-w-0">
-              <p className="truncate text-xs font-medium text-text">{authorName}</p>
-              <p className="text-[10px] text-text-muted">{formatRelativeTime(post.created_at)}</p>
+              <div className="min-w-0">
+                <p className="truncate text-xs font-medium text-text hover:text-primary">
+                  {authorName}
+                </p>
+                <p className="text-[10px] text-text-muted">{formatRelativeTime(post.created_at)}</p>
+              </div>
+            </Link>
+          ) : (
+            <div className="flex items-center gap-2 min-w-0">
+              <UserAvatar
+                src={post.profiles?.avatar_url}
+                name={post.profiles?.full_name}
+                username={post.profiles?.username}
+                size="xs"
+              />
+              <div className="min-w-0">
+                <p className="truncate text-xs font-medium text-text">{authorName}</p>
+                <p className="text-[10px] text-text-muted">{formatRelativeTime(post.created_at)}</p>
+              </div>
             </div>
-          </div>
+          )}
 
           <div className="flex items-center gap-1">
             <button

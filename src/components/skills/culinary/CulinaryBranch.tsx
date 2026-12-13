@@ -21,7 +21,6 @@ import {
   Users,
   Utensils,
 } from 'lucide-react';
-import { PageShell } from '@/components/layout/PageShell';
 import {
   Card,
   CardContent,
@@ -333,8 +332,7 @@ export function CulinaryBranch() {
   const activeGuide = activeTab !== 'favorites' ? CUISINE_GUIDES[activeTab] : null;
 
   return (
-    <PageShell>
-      <div className="space-y-6">
+    <div className="space-y-6">
         {/* Header + Cuisine Filter Tabs */}
         <Card className="overflow-hidden border-primary/20 bg-gradient-to-br from-surface via-surface to-accent/5">
           <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
@@ -964,8 +962,7 @@ export function CulinaryBranch() {
             skillTitle={skill?.title ?? 'Culinary Arts'}
           />
         </div>
-      </div>
-    </PageShell>
+    </div>
   );
 }
 export default CulinaryBranch;

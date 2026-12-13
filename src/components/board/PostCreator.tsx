@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   CheckSquare,
@@ -15,17 +15,20 @@ import {
   StickyNote,
   Tag,
   Upload,
+  Users,
   X,
   Bold,
   LogIn,
 } from 'lucide-react';
-import { Post, PostType } from '@/types';
+import { Post, PostType, PostVisibility, ShareRecipient } from '@/types';
 import { skills } from '@/config/skills';
 import { createPost, updatePost } from '@/lib/db/posts';
+import { getPostShareRecipients } from '@/lib/db/privacy';
 import { uploadPostImage } from '@/lib/db/storage';
 import { mockProfile } from '@/lib/db/mock/mockData';
 import { useAuth } from '@/lib/hooks/useAuth';
 import { useToastContext } from '@/components/ui/Toast';
+import { RecipientPicker } from '@/components/board/RecipientPicker';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { cn } from '@/lib/utils';
@@ -84,10 +87,30 @@ export function PostCreator({
   const [skillTag, setSkillTag] = useState(initialPost?.skill_tag ?? defaultSkillTag);
   const [tags, setTags] = useState<string[]>(initialPost?.tags ?? []);
   const [tagInput, setTagInput] = useState('');
-  const [isPublic, setIsPublic] = useState<boolean>(initialPost?.is_public ?? true);
+  const [visibility, setVisibility] = useState<PostVisibility>(
+    initialPost?.visibility ?? (initialPost?.is_public === false ? 'private' : 'public'),
+  );
+  const [selectedRecipients, setSelectedRecipients] = useState<ShareRecipient[]>([]);
+  const [loadingRecipients, setLoadingRecipients] = useState(false);
 
   const [uploadingImage, setUploadingImage] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!isEditing || !initialPost?.id) return;
+    let cancelled = false;
+    setLoadingRecipients(true);
+    getPostShareRecipients(initialPost.id, effectiveUser?.id)
+      .then(list => {
+        if (!cancelled) setSelectedRecipients(list);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingRecipients(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isEditing, initialPost?.id, effectiveUser?.id]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -195,12 +218,23 @@ export function PostCreator({
       return;
     }
 
+    if (visibility === 'preferable' && selectedRecipients.length === 0) {
+      addToast(
+        'warning',
+        'Select at least one recipient',
+        'Choose who can see a Preferable post, or switch visibility to Private.',
+      );
+      return;
+    }
+
     // Merge any unsubmitted text in tagInput
     const pendingTags = tagInput
       .split(',')
       .map(t => t.trim().toLowerCase().replace(/^#/, ''))
       .filter(Boolean);
     const finalTags = Array.from(new Set([...tags, ...pendingTags]));
+    const isPublicFlag = visibility === 'public';
+    const recipientIds = visibility === 'preferable' ? selectedRecipients.map(r => r.id) : [];
 
     setSubmitting(true);
     try {
@@ -215,10 +249,12 @@ export function PostCreator({
           external_link: showLinkSection ? trimmedLink || undefined : undefined,
           skill_tag: skillTag || undefined,
           tags: finalTags,
-          is_public: isPublic,
-          is_private: !isPublic,
+          visibility,
+          is_public: isPublicFlag,
+          is_private: !isPublicFlag,
+          shared_with_user_ids: recipientIds,
         };
-        const { error } = await updatePost(initialPost.id, updates);
+        const { error } = await updatePost(initialPost.id, updates, effectiveUser.id);
 
         if (error) {
           addToast('error', 'Update failed', error.message);
@@ -236,12 +272,18 @@ export function PostCreator({
           external_link: showLinkSection ? trimmedLink || undefined : undefined,
           skill_tag: skillTag || undefined,
           tags: finalTags,
-          is_public: isPublic,
-          is_private: !isPublic,
+          visibility,
+          is_public: isPublicFlag,
+          is_private: !isPublicFlag,
+          shared_with_user_ids: recipientIds,
           profiles: {
+            id: effectiveUser.id,
             username: effectiveUser.username,
             full_name: effectiveUser.full_name,
             avatar_url: effectiveUser.avatar_url,
+            avatar_path: effectiveUser.avatar_path,
+            avatar_visibility: effectiveUser.avatar_visibility,
+            show_display_name: effectiveUser.show_display_name,
           },
         });
 
@@ -488,8 +530,8 @@ export function PostCreator({
         </div>
       )}
 
-      {/* Skill Branch + Visibility Row */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+      {/* Skill Branch + Full-Width Visibility Row */}
+      <div className="space-y-4">
         <div>
           <label htmlFor="post-skill" className="mb-1.5 block text-sm font-medium text-text">
             Skill Branch
@@ -509,43 +551,77 @@ export function PostCreator({
           </select>
         </div>
 
-        <div>
+        <div className="w-full">
           <span className="mb-1.5 block text-sm font-medium text-text">
             Visibility{' '}
             <span className="text-xs font-normal text-text-muted">
-              ({isPublic ? 'Shown on public Board' : 'Private — My Pins only'})
+              (
+              {visibility === 'public'
+                ? 'Shown on Community Board'
+                : visibility === 'preferable'
+                  ? 'Shared with chosen users'
+                  : 'Private — My Pins only'}
+              )
             </span>
           </span>
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-3 gap-2 w-full">
             <button
               type="button"
-              onClick={() => setIsPublic(true)}
+              onClick={() => setVisibility('public')}
               className={cn(
-                'flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-sm font-medium transition-colors',
-                isPublic
+                'w-full min-w-0 flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 whitespace-nowrap text-xs sm:text-sm font-medium transition-colors',
+                visibility === 'public'
                   ? 'border-primary bg-primary/15 text-primary'
                   : 'border-border bg-bg text-text-muted hover:text-text',
               )}
             >
-              <Globe className="h-4 w-4" />
-              Public
+              <Globe className="h-4 w-4 shrink-0" />
+              <span>Public</span>
             </button>
             <button
               type="button"
-              onClick={() => setIsPublic(false)}
+              onClick={() => setVisibility('preferable')}
               className={cn(
-                'flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-sm font-medium transition-colors',
-                !isPublic
+                'w-full min-w-0 flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 whitespace-nowrap text-xs sm:text-sm font-medium transition-colors',
+                visibility === 'preferable'
+                  ? 'border-accent bg-accent/15 text-accent'
+                  : 'border-border bg-bg text-text-muted hover:text-text',
+              )}
+            >
+              <Users className="h-4 w-4 shrink-0" />
+              <span>Preferable</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setVisibility('private')}
+              className={cn(
+                'w-full min-w-0 flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 whitespace-nowrap text-xs sm:text-sm font-medium transition-colors',
+                visibility === 'private'
                   ? 'border-amber-500/60 bg-amber-500/15 text-amber-600 dark:text-amber-400'
                   : 'border-border bg-bg text-text-muted hover:text-text',
               )}
             >
-              <Lock className="h-4 w-4" />
-              Private
+              <Lock className="h-4 w-4 shrink-0" />
+              <span>Private</span>
             </button>
           </div>
         </div>
       </div>
+
+      {/* Preferable Custom Sharing Recipient Picker */}
+      {visibility === 'preferable' && (
+        <RecipientPicker
+          currentUserId={effectiveUser.id}
+          selected={selectedRecipients}
+          onChange={setSelectedRecipients}
+          label={
+            loadingRecipients
+              ? 'Loading current recipients...'
+              : 'Share with Specific Adventurers'
+          }
+          helperText="Only you and the people selected below can see this entry in Shared with Me."
+        />
+      )}
 
       {/* Tags */}
       <div>

@@ -7,6 +7,8 @@ export type ThemeId =
   | 'dark-smaragdine';
 export type Gender = 'male' | 'female' | 'prefer_not_to_say';
 export type PostType = 'pin' | 'note' | 'hybrid';
+export type PostVisibility = 'public' | 'private' | 'preferable';
+export type AvatarVisibility = 'public' | 'private' | 'preferable';
 
 export interface Theme {
   id: ThemeId;
@@ -39,11 +41,45 @@ export interface UserProfile {
   username: string;
   full_name: string;
   email?: string;
+  bio?: string;
   avatar_url?: string;
+  avatar_path?: string | null;
+  avatar_visibility?: AvatarVisibility;
+  show_display_name?: boolean;
+  show_bio?: boolean;
+  show_skills?: boolean;
+  show_pins?: boolean;
+  timezone?: string;
+  prayer_school?: string;
   gender: Gender;
   theme: ThemeId;
   created_at: string;
   updated_at: string;
+}
+
+export interface ShareRecipient {
+  id: string;
+  username: string;
+  display_name?: string;
+  show_display_name: boolean;
+  avatar_url?: string | null;
+}
+
+export interface PublicProfileView {
+  id: string;
+  username: string;
+  display_name?: string;
+  bio?: string;
+  avatar_url?: string;
+  show_display_name: boolean;
+  show_bio: boolean;
+  show_skills: boolean;
+  show_pins: boolean;
+  can_view_avatar: boolean;
+  is_fully_private: boolean;
+  created_at: string;
+  skill_progress: SkillProgress[];
+  posts: Post[];
 }
 
 export type SkillSlug =
@@ -90,12 +126,22 @@ export interface Post {
   external_link?: string;
   skill_tag?: SkillSlug | string;
   tags: string[];
+  visibility?: PostVisibility;
   is_public: boolean;
   is_private?: boolean;
+  shared_with_user_ids?: string[];
   likes_count?: number;
   created_at: string;
   updated_at: string;
-  profiles?: { username: string; full_name: string; avatar_url?: string };
+  profiles?: {
+    id?: string;
+    username: string;
+    full_name?: string;
+    avatar_url?: string;
+    avatar_path?: string | null;
+    avatar_visibility?: AvatarVisibility;
+    show_display_name?: boolean;
+  };
 }
 
 export interface PostBookmark {

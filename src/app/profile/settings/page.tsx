@@ -7,27 +7,32 @@ import {
   AlertTriangle,
   ArrowLeft,
   AtSign,
+  Camera,
   Check,
   CheckCircle2,
   Compass,
   Download,
   ExternalLink,
+  Eye,
   Globe,
   Languages,
+  Lock,
   LogIn,
   Mail,
   Palette,
   RotateCcw,
   Save,
   Share,
+  Shield,
   Smartphone,
   Sparkles,
   Trash2,
   Type,
   Upload,
   User as UserIcon,
+  Users,
 } from 'lucide-react';
-import { Gender, ThemeId } from '@/types';
+import { AvatarVisibility, Gender, ShareRecipient, ThemeId } from '@/types';
 import { DARK_THEMES } from '@/config/themes';
 import {
   BUILT_IN_FONTS,
@@ -43,16 +48,27 @@ import { LanguageCode } from '@/config/i18n';
 import {
   DEFAULT_FIQH_SCHOOL,
   DEFAULT_PRESENCE_COUNTRY,
+  DEFAULT_TIMEZONE,
   FIQH_SCHOOLS,
   FiqhSchool,
+  HIJRI_OFFSET_OPTIONS,
   PRESENCE_COUNTRIES,
   PRESENCE_COUNTRY_STORAGE_KEY,
   PRESENCE_FIQH_STORAGE_KEY,
+  PRESENCE_HIJRI_OFFSET_STORAGE_KEY,
+  PRESENCE_TIMEZONE_STORAGE_KEY,
+  PRESENCE_TIMEZONES,
   PresenceCountryId,
+  fiqhToPrayerSchoolLabel,
+  getCountryConfig,
   normalizeFiqhSchool,
+  normalizeHijriOffset,
   normalizePresenceCountry,
+  normalizeTimezone,
 } from '@/lib/presenceUtils';
 import { deleteAccount, updateProfile } from '@/lib/db/auth';
+import { getAvatarShareRecipients, saveAvatarShares } from '@/lib/db/privacy';
+import { removeProfileAvatar, uploadProfileAvatar } from '@/lib/db/storage';
 import { mockProfile } from '@/lib/db/mock/mockData';
 import { useAuth } from '@/lib/hooks/useAuth';
 import { useLanguage } from '@/context/LanguageContext';
@@ -60,11 +76,13 @@ import { usePwaInstall } from '@/context/PwaInstallContext';
 import { useTheme } from '@/components/ui/ThemeProvider';
 import { useToastContext } from '@/components/ui/Toast';
 import { PageShell } from '@/components/layout/PageShell';
+import { RecipientPicker } from '@/components/board/RecipientPicker';
 import { Modal } from '@/components/ui/Modal';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { Skeleton } from '@/components/ui/Skeleton';
+import { UserAvatar } from '@/components/ui/UserAvatar';
 import { GENDER_OPTIONS, cn, normalizeGender } from '@/lib/utils';
 
 export default function ProfileSettingsPage() {
@@ -83,18 +101,36 @@ export default function ProfileSettingsPage() {
     useTheme();
   const { addToast } = useToastContext();
   const fontFileInputRef = useRef<HTMLInputElement | null>(null);
+  const avatarFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Account & Identification form
   const [displayName, setDisplayName] = useState('');
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
+  const [bio, setBio] = useState('');
   const [gender, setGender] = useState<Gender>('prefer_not_to_say');
   const [saving, setSaving] = useState(false);
 
-  // Presence optional preferences
+  // Avatar & "How others would see you" privacy state
+  const [avatarPath, setAvatarPath] = useState<string | null>(null);
+  const [avatarPreviewUrl, setAvatarPreviewUrl] = useState<string | undefined>(undefined);
+  const [avatarVisibility, setAvatarVisibility] = useState<AvatarVisibility>('public');
+  const [avatarRecipients, setAvatarRecipients] = useState<ShareRecipient[]>([]);
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [showDisplayName, setShowDisplayName] = useState(true);
+  const [showBio, setShowBio] = useState(true);
+  const [showSkills, setShowSkills] = useState(true);
+  const [showPins, setShowPins] = useState(true);
+  const [savingPrivacy, setSavingPrivacy] = useState(false);
+
+  // Presence preferences (Bangladesh & Hanafi defaults)
   const [presenceCountry, setPresenceCountry] =
     useState<PresenceCountryId>(DEFAULT_PRESENCE_COUNTRY);
+  const [presenceTimezone, setPresenceTimezone] = useState<string>(DEFAULT_TIMEZONE);
   const [presenceFiqh, setPresenceFiqh] = useState<FiqhSchool>(DEFAULT_FIQH_SCHOOL);
+  const [presenceHijriOffset, setPresenceHijriOffset] = useState<number>(
+    getCountryConfig(DEFAULT_PRESENCE_COUNTRY).hijriOffsetDays,
+  );
 
   // Font preferences
   const [activeFontLabel, setActiveFontLabel] = useState<string>(BUILT_IN_FONTS[0].name);
@@ -113,9 +149,34 @@ export default function ProfileSettingsPage() {
       setDisplayName(activeProfile.full_name || '');
       setUsername(activeProfile.username || '');
       setEmail(activeProfile.email || '');
+      setBio(activeProfile.bio || '');
       setGender(normalizeGender(activeProfile.gender));
+      setAvatarPath(activeProfile.avatar_path ?? null);
+      setAvatarPreviewUrl(activeProfile.avatar_url);
+      setAvatarVisibility(activeProfile.avatar_visibility ?? 'public');
+      setShowDisplayName(activeProfile.show_display_name ?? true);
+      setShowBio(activeProfile.show_bio ?? true);
+      setShowSkills(activeProfile.show_skills ?? true);
+      setShowPins(activeProfile.show_pins ?? true);
+      if (activeProfile.timezone) {
+        setPresenceTimezone(normalizeTimezone(activeProfile.timezone));
+      }
+      if (activeProfile.prayer_school) {
+        setPresenceFiqh(normalizeFiqhSchool(activeProfile.prayer_school));
+      }
     }
   }, [activeProfile]);
+
+  useEffect(() => {
+    if (!activeProfile?.id) return;
+    let cancelled = false;
+    getAvatarShareRecipients(activeProfile.id).then(list => {
+      if (!cancelled) setAvatarRecipients(list);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeProfile?.id]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -132,16 +193,31 @@ export default function ProfileSettingsPage() {
         setDownloadedFonts(JSON.parse(savedDownloaded) as DownloadedWebFont[]);
       }
 
-      setPresenceCountry(
-        normalizePresenceCountry(window.localStorage.getItem(PRESENCE_COUNTRY_STORAGE_KEY)),
+      const resolvedCountry = normalizePresenceCountry(
+        window.localStorage.getItem(PRESENCE_COUNTRY_STORAGE_KEY),
       );
-      setPresenceFiqh(
-        normalizeFiqhSchool(window.localStorage.getItem(PRESENCE_FIQH_STORAGE_KEY)),
+      setPresenceCountry(resolvedCountry);
+      const savedOffset = window.localStorage.getItem(PRESENCE_HIJRI_OFFSET_STORAGE_KEY);
+      setPresenceHijriOffset(
+        normalizeHijriOffset(
+          savedOffset,
+          getCountryConfig(resolvedCountry).hijriOffsetDays,
+        ),
       );
+      if (!activeProfile?.timezone) {
+        setPresenceTimezone(
+          normalizeTimezone(window.localStorage.getItem(PRESENCE_TIMEZONE_STORAGE_KEY)),
+        );
+      }
+      if (!activeProfile?.prayer_school) {
+        setPresenceFiqh(
+          normalizeFiqhSchool(window.localStorage.getItem(PRESENCE_FIQH_STORAGE_KEY)),
+        );
+      }
     } catch {
       // Ignore storage errors
     }
-  }, [fontFamily]);
+  }, [fontFamily, activeProfile?.timezone, activeProfile?.prayer_school]);
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -150,6 +226,7 @@ export default function ProfileSettingsPage() {
     const trimmedName = displayName.trim();
     const trimmedUsername = username.trim().toLowerCase().replace(/\s+/g, '_');
     const trimmedEmail = email.trim();
+    const trimmedBio = bio.trim();
 
     if (!trimmedName || !trimmedEmail) {
       addToast('warning', 'Missing fields', 'Display Name and Email are required.');
@@ -162,6 +239,7 @@ export default function ProfileSettingsPage() {
         full_name: trimmedName,
         username: trimmedUsername || activeProfile.username,
         email: trimmedEmail,
+        bio: trimmedBio,
         gender,
       });
 
@@ -174,9 +252,111 @@ export default function ProfileSettingsPage() {
       if (isMockMode && typeof window !== 'undefined') {
         window.dispatchEvent(new Event('handbook-auth-sync'));
       }
-      addToast('success', 'Settings saved', 'Your account, email, and identification are updated.');
+      addToast('success', 'Settings saved', 'Your account, bio, email, and identification are updated.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleAvatarFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !activeProfile) return;
+
+    setUploadingAvatar(true);
+    try {
+      const { path, previewUrl, error } = await uploadProfileAvatar(
+        file,
+        activeProfile.id,
+        avatarPath,
+      );
+      if (error || !path) {
+        addToast('error', 'Avatar upload failed', error?.message || 'Could not upload avatar.');
+        return;
+      }
+
+      if (isMockMode) {
+        await updateProfile(activeProfile.id, {
+          avatar_path: path,
+          avatar_url: previewUrl ?? undefined,
+        });
+      }
+
+      setAvatarPath(path);
+      setAvatarPreviewUrl(previewUrl ?? undefined);
+      await refreshProfile();
+      if (isMockMode && typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('handbook-auth-sync'));
+      }
+      addToast('success', 'Profile picture updated', 'Stored securely in the private avatars bucket.');
+    } finally {
+      setUploadingAvatar(false);
+    }
+  };
+
+  const handleRemoveAvatar = async () => {
+    if (!activeProfile) return;
+    setUploadingAvatar(true);
+    try {
+      const { error } = await removeProfileAvatar(activeProfile.id, avatarPath);
+      if (error) {
+        addToast('error', 'Failed to remove photo', error.message);
+        return;
+      }
+      if (isMockMode) {
+        await updateProfile(activeProfile.id, { avatar_path: null, avatar_url: undefined });
+      }
+      setAvatarPath(null);
+      setAvatarPreviewUrl(undefined);
+      await refreshProfile();
+      if (isMockMode && typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('handbook-auth-sync'));
+      }
+      addToast('info', 'Profile picture removed', 'Letter initials will now be displayed.');
+    } finally {
+      setUploadingAvatar(false);
+    }
+  };
+
+  const handleSavePrivacySettings = async () => {
+    if (!activeProfile) return;
+    if (avatarVisibility === 'preferable' && avatarRecipients.length === 0) {
+      addToast(
+        'warning',
+        'Select avatar recipients',
+        'Choose at least one user for Preferable avatar visibility, or switch to Private.',
+      );
+      return;
+    }
+
+    setSavingPrivacy(true);
+    try {
+      const { error } = await updateProfile(activeProfile.id, {
+        avatar_visibility: avatarVisibility,
+        show_display_name: showDisplayName,
+        show_bio: showBio,
+        show_skills: showSkills,
+        show_pins: showPins,
+      });
+      if (error) {
+        addToast('error', 'Save failed', error.message);
+        return;
+      }
+
+      const shareIds = avatarVisibility === 'preferable' ? avatarRecipients.map(r => r.id) : [];
+      const { error: shareErr } = await saveAvatarShares(activeProfile.id, shareIds);
+      if (shareErr) {
+        addToast('error', 'Failed to update avatar shares', shareErr.message);
+        return;
+      }
+
+      await refreshProfile();
+      if (isMockMode && typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('handbook-auth-sync'));
+      }
+      addToast('success', 'Privacy updated', '"How others would see you" settings have been saved.');
+    } finally {
+      setSavingPrivacy(false);
     }
   };
 
@@ -188,6 +368,20 @@ export default function ProfileSettingsPage() {
 
   const handlePresenceCountryChange = (nextCountry: PresenceCountryId) => {
     setPresenceCountry(nextCountry);
+    const cfg = PRESENCE_COUNTRIES.find(c => c.id === nextCountry);
+    if (cfg) {
+      setPresenceTimezone(cfg.ianaTz);
+      if (activeProfile) {
+        void updateProfile(activeProfile.id, { timezone: cfg.ianaTz }).then(() => refreshProfile());
+      }
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(PRESENCE_TIMEZONE_STORAGE_KEY, cfg.ianaTz);
+        } catch {
+          // Ignore storage errors
+        }
+      }
+    }
     if (typeof window !== 'undefined') {
       try {
         window.localStorage.setItem(PRESENCE_COUNTRY_STORAGE_KEY, nextCountry);
@@ -196,12 +390,30 @@ export default function ProfileSettingsPage() {
         // Ignore storage errors
       }
     }
-    const label = PRESENCE_COUNTRIES.find(c => c.id === nextCountry)?.name ?? nextCountry;
-    addToast('success', 'Region updated', label);
+    addToast('success', 'Region updated', cfg?.name ?? nextCountry);
   };
 
-  const handlePresenceFiqhChange = (nextFiqh: FiqhSchool) => {
+  const handlePresenceTimezoneChange = async (nextTz: string) => {
+    const clean = normalizeTimezone(nextTz);
+    setPresenceTimezone(clean);
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(PRESENCE_TIMEZONE_STORAGE_KEY, clean);
+        window.dispatchEvent(new Event('handbook-presence-sync'));
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    if (activeProfile) {
+      await updateProfile(activeProfile.id, { timezone: clean });
+      await refreshProfile();
+    }
+    addToast('success', 'Timezone updated', clean);
+  };
+
+  const handlePresenceFiqhChange = async (nextFiqh: FiqhSchool) => {
     setPresenceFiqh(nextFiqh);
+    const schoolLabel = fiqhToPrayerSchoolLabel(nextFiqh);
     if (typeof window !== 'undefined') {
       try {
         window.localStorage.setItem(PRESENCE_FIQH_STORAGE_KEY, nextFiqh);
@@ -210,8 +422,29 @@ export default function ProfileSettingsPage() {
         // Ignore storage errors
       }
     }
-    const label = FIQH_SCHOOLS.find(f => f.id === nextFiqh)?.name ?? nextFiqh;
-    addToast('success', 'Fiqh school updated', label);
+    if (activeProfile) {
+      await updateProfile(activeProfile.id, { prayer_school: schoolLabel });
+      await refreshProfile();
+    }
+    addToast('success', 'Juristic school updated', schoolLabel);
+  };
+
+  const handlePresenceHijriOffsetChange = (nextOffset: number) => {
+    const clean = normalizeHijriOffset(
+      nextOffset,
+      getCountryConfig(presenceCountry).hijriOffsetDays,
+    );
+    setPresenceHijriOffset(clean);
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(PRESENCE_HIJRI_OFFSET_STORAGE_KEY, String(clean));
+        window.dispatchEvent(new Event('handbook-presence-sync'));
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    const label = clean > 0 ? `+${clean}d` : `${clean}d`;
+    addToast('success', 'Hijri offset updated', `Lunar calibration set to ${label}.`);
   };
 
   const handleSelectTheme = async (id: ThemeId) => {
@@ -517,6 +750,23 @@ export default function ProfileSettingsPage() {
                   </div>
 
                   <div>
+                    <label
+                      htmlFor="settings-bio"
+                      className="mb-1.5 block text-sm font-medium text-text"
+                    >
+                      Bio
+                    </label>
+                    <textarea
+                      id="settings-bio"
+                      rows={3}
+                      value={bio}
+                      onChange={e => setBio(e.target.value)}
+                      placeholder="Share a short note about what you are learning or building..."
+                      className="w-full rounded-xl border border-border bg-bg px-3.5 py-2.5 text-sm text-text placeholder:text-text-muted focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                    />
+                  </div>
+
+                  <div>
                     <span className="mb-1.5 block text-sm font-medium text-text">
                       {t('settings.identification')}
                     </span>
@@ -550,6 +800,234 @@ export default function ProfileSettingsPage() {
                     </Button>
                   </div>
                 </form>
+              </CardContent>
+            </Card>
+
+            {/* Profile Picture & "How others would see you" Privacy Controls */}
+            <Card>
+              <CardHeader>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Shield className="h-5 w-5 text-primary" />
+                    <CardTitle>How others would see you</CardTitle>
+                  </div>
+                  <Link href={`/u/${encodeURIComponent(activeProfile.username)}`}>
+                    <Button variant="ghost" size="sm" leftIcon={<Eye className="h-3.5 w-3.5" />}>
+                      Preview Visitor View
+                    </Button>
+                  </Link>
+                </div>
+                <CardDescription>
+                  Control your private Profile Picture visibility and exactly which sections visitors
+                  can view on your profile.
+                </CardDescription>
+              </CardHeader>
+
+              <CardContent className="space-y-6">
+                {/* Profile Picture Uploader / Remover + 3-Way Avatar Privacy */}
+                <div className="space-y-4 rounded-2xl border border-border bg-bg/60 p-4">
+                  <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex items-center gap-4 min-w-0">
+                      <UserAvatar
+                        src={avatarPreviewUrl}
+                        name={displayName}
+                        username={username}
+                        size="xl"
+                      />
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-semibold text-text">Profile Picture</h3>
+                        <p className="mt-0.5 text-xs text-text-muted">
+                          Compressed and stored in your private avatars bucket. Falls back to
+                          initials when hidden or removed.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <input
+                        ref={avatarFileInputRef}
+                        type="file"
+                        accept="image/*"
+                        onChange={handleAvatarFileSelected}
+                        className="hidden"
+                        aria-label="Upload profile picture"
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        isLoading={uploadingAvatar}
+                        onClick={() => avatarFileInputRef.current?.click()}
+                        leftIcon={<Camera className="h-3.5 w-3.5" />}
+                      >
+                        {avatarPath ? 'Change Photo' : 'Upload Photo'}
+                      </Button>
+                      {(avatarPath || avatarPreviewUrl) && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          disabled={uploadingAvatar}
+                          onClick={handleRemoveAvatar}
+                          leftIcon={<Trash2 className="h-3.5 w-3.5" />}
+                        >
+                          Remove
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div>
+                    <span className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-text-muted">
+                      Profile Picture Privacy
+                    </span>
+                    <div className="grid grid-cols-3 gap-2 w-full">
+                      {(
+                        [
+                          { id: 'public', label: 'Public', icon: Globe },
+                          { id: 'preferable', label: 'Preferable', icon: Users },
+                          { id: 'private', label: 'Private', icon: Lock },
+                        ] as const
+                      ).map(opt => {
+                        const Icon = opt.icon;
+                        const active = avatarVisibility === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setAvatarVisibility(opt.id)}
+                            className={cn(
+                              'w-full min-w-0 flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs sm:text-sm font-medium whitespace-nowrap transition-colors',
+                              active
+                                ? opt.id === 'private'
+                                  ? 'border-amber-500/60 bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                                  : opt.id === 'preferable'
+                                    ? 'border-accent bg-accent/15 text-accent'
+                                    : 'border-primary bg-primary/15 text-primary'
+                                : 'border-border bg-surface text-text-muted hover:text-text',
+                            )}
+                          >
+                            <Icon className="h-3.5 w-3.5 shrink-0" />
+                            <span>{opt.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="mt-1.5 text-xs text-text-muted">
+                      {avatarVisibility === 'private'
+                        ? 'Private: Only you ever see your photo. Everyone else—even Preferable post recipients—sees your letter initials.'
+                        : avatarVisibility === 'preferable'
+                          ? 'Preferable: Only you and the specific users chosen below receive a signed URL for your photo.'
+                          : 'Public: Any visitor or reader can see your profile picture.'}
+                    </p>
+                  </div>
+
+                  {avatarVisibility === 'preferable' && (
+                    <RecipientPicker
+                      currentUserId={activeProfile.id}
+                      selected={avatarRecipients}
+                      onChange={setAvatarRecipients}
+                      label="Who can see your profile picture?"
+                      helperText="Only users listed here (plus you) can view your profile photo. Post sharing never grants photo access."
+                    />
+                  )}
+                </div>
+
+                {/* Visibility Toggles */}
+                <div className="space-y-2.5">
+                  <span className="block text-sm font-medium text-text">
+                    Visible Profile Fields
+                  </span>
+
+                  {/* Mandatory Username Row (Locked ON) */}
+                  <label className="flex cursor-not-allowed items-center justify-between gap-3 rounded-xl border border-border bg-bg/80 px-3.5 py-3 opacity-85">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-semibold text-text">Username</span>
+                        <Badge variant="outline" size="sm">
+                          <Lock className="h-3 w-3" />
+                          Required
+                        </Badge>
+                      </div>
+                      <p className="mt-0.5 text-xs text-text-muted">
+                        @{activeProfile.username} is always shown to identify your account and cannot
+                        be deselected.
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={true}
+                      disabled
+                      aria-label="Username always visible"
+                      className="h-4 w-4 accent-primary"
+                    />
+                  </label>
+
+                  {(
+                    [
+                      {
+                        id: 'show-display-name',
+                        label: 'Display Name',
+                        desc: 'When off, recipient searches and posts show only your @username.',
+                        checked: showDisplayName,
+                        onChange: setShowDisplayName,
+                      },
+                      {
+                        id: 'show-bio',
+                        label: 'Bio',
+                        desc: 'Show your short personal bio on your profile page.',
+                        checked: showBio,
+                        onChange: setShowBio,
+                      },
+                      {
+                        id: 'show-skills',
+                        label: 'Skill Mastery',
+                        desc: 'Display your skill branch completion progress bars.',
+                        checked: showSkills,
+                        onChange: setShowSkills,
+                      },
+                      {
+                        id: 'show-pins',
+                        label: 'Pins',
+                        desc: 'Allow visitors to view your public and shared Preferable pins.',
+                        checked: showPins,
+                        onChange: setShowPins,
+                      },
+                    ] as const
+                  ).map(toggle => (
+                    <label
+                      key={toggle.id}
+                      htmlFor={toggle.id}
+                      className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-border bg-bg px-3.5 py-3 transition-colors hover:border-primary/40"
+                    >
+                      <div className="min-w-0">
+                        <span className="block text-sm font-semibold text-text">
+                          {toggle.label}
+                        </span>
+                        <p className="mt-0.5 text-xs text-text-muted">{toggle.desc}</p>
+                      </div>
+                      <input
+                        id={toggle.id}
+                        type="checkbox"
+                        checked={toggle.checked}
+                        onChange={e => toggle.onChange(e.target.checked)}
+                        className="h-4 w-4 shrink-0 accent-primary cursor-pointer"
+                      />
+                    </label>
+                  ))}
+                </div>
+
+                <div className="flex justify-end pt-1">
+                  <Button
+                    type="button"
+                    variant="primary"
+                    isLoading={savingPrivacy}
+                    onClick={handleSavePrivacySettings}
+                    leftIcon={<Save className="h-4 w-4" />}
+                  >
+                    Save Privacy Settings
+                  </Button>
+                </div>
               </CardContent>
             </Card>
 
@@ -613,6 +1091,27 @@ export default function ProfileSettingsPage() {
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div>
                       <label
+                        htmlFor="presence-timezone"
+                        className="mb-1.5 block text-sm font-medium text-text"
+                      >
+                        Timezone (Default: Asia/Dhaka)
+                      </label>
+                      <select
+                        id="presence-timezone"
+                        value={presenceTimezone}
+                        onChange={e => void handlePresenceTimezoneChange(e.target.value)}
+                        className="w-full rounded-xl border border-border bg-bg px-3.5 py-2.5 text-sm text-text focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                      >
+                        {PRESENCE_TIMEZONES.map(tz => (
+                          <option key={tz.id} value={tz.id}>
+                            {tz.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label
                         htmlFor="presence-country"
                         className="mb-1.5 block text-sm font-medium text-text"
                       >
@@ -633,31 +1132,58 @@ export default function ProfileSettingsPage() {
                         ))}
                       </select>
                     </div>
+                  </div>
 
-                    <div>
-                      <span className="mb-1.5 block text-sm font-medium text-text">
-                        {t('settings.fiqhLabel')}
-                      </span>
-                      <div className="grid grid-cols-2 gap-2">
-                        {FIQH_SCHOOLS.map(school => {
-                          const active = presenceFiqh === school.id;
-                          return (
-                            <button
-                              key={school.id}
-                              type="button"
-                              onClick={() => handlePresenceFiqhChange(school.id)}
-                              className={cn(
-                                'rounded-xl border px-3 py-2 text-xs font-semibold transition-colors',
-                                active
-                                  ? 'border-primary bg-primary/15 text-primary'
-                                  : 'border-border bg-bg text-text-muted hover:border-primary/40 hover:text-text',
-                              )}
-                            >
-                              {school.name}
-                            </button>
-                          );
-                        })}
-                      </div>
+                  <div>
+                    <span className="mb-1.5 block text-sm font-medium text-text">
+                      {t('settings.fiqhLabel')} (Default: Hanafi)
+                    </span>
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                      {FIQH_SCHOOLS.map(school => {
+                        const active = presenceFiqh === school.id;
+                        return (
+                          <button
+                            key={school.id}
+                            type="button"
+                            onClick={() => void handlePresenceFiqhChange(school.id)}
+                            className={cn(
+                              'rounded-xl border px-3 py-2 text-xs font-semibold transition-colors',
+                              active
+                                ? 'border-primary bg-primary/15 text-primary'
+                                : 'border-border bg-bg text-text-muted hover:border-primary/40 hover:text-text',
+                            )}
+                          >
+                            {school.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div>
+                    <span className="mb-1.5 block text-sm font-medium text-text">
+                      Hijri Day Offset (Bangladesh default: -1d)
+                    </span>
+                    <div className="grid grid-cols-5 gap-2">
+                      {HIJRI_OFFSET_OPTIONS.map(offsetVal => {
+                        const active = presenceHijriOffset === offsetVal;
+                        const label = offsetVal > 0 ? `+${offsetVal}d` : `${offsetVal}d`;
+                        return (
+                          <button
+                            key={offsetVal}
+                            type="button"
+                            onClick={() => handlePresenceHijriOffsetChange(offsetVal)}
+                            className={cn(
+                              'rounded-xl border px-2 py-2 text-xs font-semibold transition-colors',
+                              active
+                                ? 'border-primary bg-primary/15 text-primary'
+                                : 'border-border bg-bg text-text-muted hover:border-primary/40 hover:text-text',
+                            )}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 </CardContent>

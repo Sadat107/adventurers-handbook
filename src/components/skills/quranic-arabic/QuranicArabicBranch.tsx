@@ -290,7 +290,7 @@ export function QuranicArabicBranch() {
             </div>
 
             <div className="flex flex-wrap gap-1.5">
-              {(['All', 'Noun', 'Verb', 'Attribute'] as const).map(pos => (
+              {(['All', 'Noun', 'Verb', 'Attribute', 'Particle'] as const).map(pos => (
                 <button
                   key={pos}
                   type="button"

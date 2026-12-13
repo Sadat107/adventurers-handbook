@@ -32,10 +32,89 @@ export interface PresenceCountryConfig {
 
 export const PRESENCE_COUNTRY_STORAGE_KEY = 'handbook-presence-country';
 export const PRESENCE_FIQH_STORAGE_KEY = 'handbook-presence-fiqh';
-export const DEFAULT_PRESENCE_COUNTRY: PresenceCountryId = 'southeast_asia';
+export const PRESENCE_TIMEZONE_STORAGE_KEY = 'handbook-presence-timezone';
+export const PRESENCE_HIJRI_OFFSET_STORAGE_KEY = 'handbook-presence-hijri-offset';
+export const DEFAULT_PRESENCE_COUNTRY: PresenceCountryId = 'bangladesh';
+export const DEFAULT_TIMEZONE = 'Asia/Dhaka';
 export const DEFAULT_FIQH_SCHOOL: FiqhSchool = 'hanafi';
+export const HIJRI_OFFSET_OPTIONS = [-2, -1, 0, 1, 2] as const;
 
+export function normalizeHijriOffset(
+  val?: number | string | null,
+  fallback: number = -1,
+): number {
+  if (val === undefined || val === null || val === '') return fallback;
+  const parsed = typeof val === 'number' ? val : Number(val);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.max(-2, Math.min(2, Math.round(parsed)));
+}
+
+export function getDatePartsInTimezone(
+  date: Date,
+  timeZone?: string,
+): { year: number; month: number; day: number; minutesFromMidnight: number } {
+  if (timeZone) {
+    try {
+      const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone,
+        year: 'numeric',
+        month: 'numeric',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: 'numeric',
+        hour12: false,
+      }).formatToParts(date);
+      const getNum = (type: string) => Number(parts.find(p => p.type === type)?.value);
+      const year = getNum('year');
+      const month = getNum('month');
+      const day = getNum('day');
+      const rawHour = getNum('hour');
+      const hour = rawHour === 24 ? 0 : rawHour;
+      const minute = getNum('minute');
+      if (
+        Number.isFinite(year) &&
+        Number.isFinite(month) &&
+        Number.isFinite(day) &&
+        Number.isFinite(hour) &&
+        Number.isFinite(minute)
+      ) {
+        return {
+          year,
+          month,
+          day,
+          minutesFromMidnight: hour * 60 + minute,
+        };
+      }
+    } catch {
+      // Fall back to local Date parts
+    }
+  }
+  return {
+    year: date.getFullYear(),
+    month: date.getMonth() + 1,
+    day: date.getDate(),
+    minutesFromMidnight: date.getHours() * 60 + date.getMinutes(),
+  };
+}
+
+export const BANGLADESH_COORDS = { lat: 23.8103, lng: 90.4125 };
 export const KAABA_COORDS = { lat: 21.4225, lng: 39.8262 };
+
+export const PRESENCE_TIMEZONES: { id: string; label: string; fallbackOffset: number }[] = [
+  { id: 'Asia/Dhaka', label: 'Asia/Dhaka (Bangladesh, GMT+6)', fallbackOffset: 6 },
+  { id: 'Asia/Kuala_Lumpur', label: 'Asia/Kuala_Lumpur (Malaysia, GMT+8)', fallbackOffset: 8 },
+  { id: 'Asia/Singapore', label: 'Asia/Singapore (GMT+8)', fallbackOffset: 8 },
+  { id: 'Asia/Jakarta', label: 'Asia/Jakarta (Indonesia, GMT+7)', fallbackOffset: 7 },
+  { id: 'Asia/Karachi', label: 'Asia/Karachi (Pakistan, GMT+5)', fallbackOffset: 5 },
+  { id: 'Asia/Kolkata', label: 'Asia/Kolkata (India, GMT+5:30)', fallbackOffset: 5.5 },
+  { id: 'Asia/Riyadh', label: 'Asia/Riyadh (Saudi Arabia, GMT+3)', fallbackOffset: 3 },
+  { id: 'Asia/Dubai', label: 'Asia/Dubai (UAE, GMT+4)', fallbackOffset: 4 },
+  { id: 'Europe/Istanbul', label: 'Europe/Istanbul (Turkey, GMT+3)', fallbackOffset: 3 },
+  { id: 'Europe/London', label: 'Europe/London (UK, GMT+0)', fallbackOffset: 0 },
+  { id: 'America/New_York', label: 'America/New_York (USA East, GMT-5)', fallbackOffset: -5 },
+  { id: 'America/Toronto', label: 'America/Toronto (Canada, GMT-5)', fallbackOffset: -5 },
+  { id: 'Australia/Sydney', label: 'Australia/Sydney (Australia, GMT+10)', fallbackOffset: 10 },
+];
 
 export const FIQH_SCHOOLS: { id: FiqhSchool; name: string; asrFactor: 1 | 2; note: string }[] = [
   { id: 'hanafi', name: 'Hanafi', asrFactor: 2, note: 'Asr begins at 2× object shadow' },
@@ -224,14 +303,29 @@ export function normalizePresenceCountry(value: unknown): PresenceCountryId {
 }
 
 export function normalizeFiqhSchool(value: unknown): FiqhSchool {
-  if (typeof value === 'string' && FIQH_SCHOOLS.some(f => f.id === value)) {
-    return value as FiqhSchool;
+  if (typeof value === 'string') {
+    const clean = value.trim().toLowerCase().replace(/[^a-z]/g, '');
+    if (clean === 'hanafi') return 'hanafi';
+    if (clean === 'maliki') return 'maliki';
+    if (clean === 'shafii') return 'shafii';
+    if (clean === 'hanbali') return 'hanbali';
   }
   return DEFAULT_FIQH_SCHOOL;
 }
 
+export function fiqhToPrayerSchoolLabel(fiqh: FiqhSchool): string {
+  return FIQH_SCHOOLS.find(f => f.id === fiqh)?.name ?? 'Hanafi';
+}
+
+export function normalizeTimezone(value: unknown): string {
+  if (typeof value === 'string' && value.trim().length > 0) {
+    return value.trim();
+  }
+  return DEFAULT_TIMEZONE;
+}
+
 export function getCountryConfig(id: PresenceCountryId): PresenceCountryConfig {
-  return PRESENCE_COUNTRIES.find(c => c.id === id) ?? PRESENCE_COUNTRIES[0];
+  return PRESENCE_COUNTRIES.find(c => c.id === id) ?? PRESENCE_COUNTRIES[1] ?? PRESENCE_COUNTRIES[0];
 }
 
 export function getFiqhConfig(id: FiqhSchool) {
@@ -324,10 +418,17 @@ export interface PrayerWaqt {
 
 export interface PrayerSchedule {
   waqts: PrayerWaqt[];
+  sunriseMinutes: number;
   sunriseFormatted: string;
-  currentWaqtId: WaqtId;
+  currentWaqtId: WaqtId | null;
   nextWaqtId: WaqtId;
   minutesUntilNext: number;
+  nextMilestone: {
+    id: WaqtId | 'sunrise';
+    formattedTime: string;
+    minutesUntil: number;
+    isSunriseEndOfFajr: boolean;
+  };
 }
 
 export function formatMinutesAsClock(totalMinutes: number): string {
@@ -351,13 +452,24 @@ export function calculatePrayerTimes(params: {
   ishaAngle: number;
   ishaMinutesAfterMaghrib?: number;
   fiqh: FiqhSchool;
+  timeZone?: string;
 }): PrayerSchedule {
-  const { date, lat, lng, tzOffsetHours, fajrAngle, ishaAngle, ishaMinutesAfterMaghrib, fiqh } =
-    params;
+  const {
+    date,
+    lat,
+    lng,
+    tzOffsetHours,
+    fajrAngle,
+    ishaAngle,
+    ishaMinutesAfterMaghrib,
+    fiqh,
+    timeZone,
+  } = params;
   const asrFactor = getFiqhConfig(fiqh).asrFactor;
+  const dateParts = getDatePartsInTimezone(date, timeZone);
 
   const jd =
-    toJulianDate(date.getFullYear(), date.getMonth() + 1, date.getDate()) - lng / (15 * 24);
+    toJulianDate(dateParts.year, dateParts.month, dateParts.day) - lng / (15 * 24);
 
   const computeTimeAtAngle = (timeFraction: number, angleDeg: number, isMorning: boolean) => {
     const { declination, eqTime } = sunPosition(jd + timeFraction);
@@ -385,6 +497,9 @@ export function calculatePrayerTimes(params: {
     ? maghribHours + ishaMinutesAfterMaghrib / 60
     : computeTimeAtAngle(19.5 / 24, ishaAngle, false);
 
+  const sunriseMinutes = Math.round(sunriseHours * 60);
+  const sunriseFormatted = formatMinutesAsClock(sunriseHours * 60);
+
   const waqts: PrayerWaqt[] = [
     { id: 'fajr', minutesFromMidnight: Math.round(fajrHours * 60), formattedTime: formatMinutesAsClock(fajrHours * 60) },
     { id: 'dhuhr', minutesFromMidnight: Math.round(dhuhrHours * 60), formattedTime: formatMinutesAsClock(dhuhrHours * 60) },
@@ -393,31 +508,87 @@ export function calculatePrayerTimes(params: {
     { id: 'isha', minutesFromMidnight: Math.round(ishaHours * 60), formattedTime: formatMinutesAsClock(ishaHours * 60) },
   ];
 
-  const nowMinutes = date.getHours() * 60 + date.getMinutes();
-  let currentWaqtId: WaqtId = 'isha';
+  const nowMinutes = dateParts.minutesFromMidnight;
+  const fajrWaqt = waqts[0];
+  const dhuhrWaqt = waqts[1];
+  let currentWaqtId: WaqtId | null = 'isha';
   let nextWaqtId: WaqtId = 'fajr';
-  let minutesUntilNext = 1440 - nowMinutes + waqts[0].minutesFromMidnight;
+  let minutesUntilNext = 1440 - nowMinutes + fajrWaqt.minutesFromMidnight;
+  let nextMilestone: PrayerSchedule['nextMilestone'] = {
+    id: 'fajr',
+    formattedTime: fajrWaqt.formattedTime,
+    minutesUntil: Math.max(0, minutesUntilNext),
+    isSunriseEndOfFajr: false,
+  };
 
-  for (let i = 0; i < waqts.length; i++) {
-    if (nowMinutes < waqts[i].minutesFromMidnight) {
-      nextWaqtId = waqts[i].id;
-      currentWaqtId = i === 0 ? 'isha' : waqts[i - 1].id;
-      minutesUntilNext = waqts[i].minutesFromMidnight - nowMinutes;
-      break;
-    }
-    if (i === waqts.length - 1) {
-      currentWaqtId = 'isha';
-      nextWaqtId = 'fajr';
-      minutesUntilNext = 1440 - nowMinutes + waqts[0].minutesFromMidnight;
+  if (nowMinutes < fajrWaqt.minutesFromMidnight) {
+    currentWaqtId = 'isha';
+    nextWaqtId = 'fajr';
+    minutesUntilNext = Math.max(0, fajrWaqt.minutesFromMidnight - nowMinutes);
+    nextMilestone = {
+      id: 'fajr',
+      formattedTime: fajrWaqt.formattedTime,
+      minutesUntil: minutesUntilNext,
+      isSunriseEndOfFajr: false,
+    };
+  } else if (nowMinutes < sunriseMinutes) {
+    // Between Fajr start and Sunrise: Fajr is currently active; next milestone is Sunrise (Fajr ends).
+    currentWaqtId = 'fajr';
+    nextWaqtId = 'dhuhr';
+    minutesUntilNext = Math.max(0, sunriseMinutes - nowMinutes);
+    nextMilestone = {
+      id: 'sunrise',
+      formattedTime: sunriseFormatted,
+      minutesUntil: minutesUntilNext,
+      isSunriseEndOfFajr: true,
+    };
+  } else if (nowMinutes < dhuhrWaqt.minutesFromMidnight) {
+    // Between Sunrise and Dhuhr: Fajr has ended; no fard waqt is active until Dhuhr.
+    currentWaqtId = null;
+    nextWaqtId = 'dhuhr';
+    minutesUntilNext = Math.max(0, dhuhrWaqt.minutesFromMidnight - nowMinutes);
+    nextMilestone = {
+      id: 'dhuhr',
+      formattedTime: dhuhrWaqt.formattedTime,
+      minutesUntil: minutesUntilNext,
+      isSunriseEndOfFajr: false,
+    };
+  } else {
+    for (let i = 1; i < waqts.length; i++) {
+      if (nowMinutes < waqts[i].minutesFromMidnight) {
+        nextWaqtId = waqts[i].id;
+        currentWaqtId = waqts[i - 1].id;
+        minutesUntilNext = Math.max(0, waqts[i].minutesFromMidnight - nowMinutes);
+        nextMilestone = {
+          id: waqts[i].id,
+          formattedTime: waqts[i].formattedTime,
+          minutesUntil: minutesUntilNext,
+          isSunriseEndOfFajr: false,
+        };
+        break;
+      }
+      if (i === waqts.length - 1) {
+        currentWaqtId = 'isha';
+        nextWaqtId = 'fajr';
+        minutesUntilNext = Math.max(0, 1440 - nowMinutes + fajrWaqt.minutesFromMidnight);
+        nextMilestone = {
+          id: 'fajr',
+          formattedTime: fajrWaqt.formattedTime,
+          minutesUntil: minutesUntilNext,
+          isSunriseEndOfFajr: false,
+        };
+      }
     }
   }
 
   return {
     waqts,
-    sunriseFormatted: formatMinutesAsClock(sunriseHours * 60),
+    sunriseMinutes,
+    sunriseFormatted,
     currentWaqtId,
     nextWaqtId,
     minutesUntilNext: Math.max(0, minutesUntilNext),
+    nextMilestone,
   };
 }
 
@@ -445,13 +616,52 @@ const HIJRI_MONTHS = [
 ];
 
 /**
- * Algorithmic Gregorian -> Hijri conversion calibrated by regional crescent offsetDays.
+ * Timezone-aware Gregorian -> Hijri conversion (Umm al-Qura calendar base)
+ * calibrated by regional crescent offsetDays (Bangladesh default: -1d -> 3 Rajab 1448 AH on 2026-12-13).
  */
-export function getHijriDate(date: Date, offsetDays = 0): HijriDateInfo {
-  const shifted = new Date(date.getFullYear(), date.getMonth(), date.getDate() + offsetDays);
-  const d = shifted.getDate();
-  const m = shifted.getMonth() + 1;
-  const y = shifted.getFullYear();
+export function getHijriDate(date: Date, offsetDays = 0, timeZone?: string): HijriDateInfo {
+  const { year: gYear, month: gMonth, day: gDay } = getDatePartsInTimezone(date, timeZone);
+  const targetUtc = new Date(Date.UTC(gYear, gMonth - 1, gDay + offsetDays, 12, 0, 0));
+
+  try {
+    const parts = new Intl.DateTimeFormat('en-US-u-ca-islamic-umalqura', {
+      day: 'numeric',
+      month: 'numeric',
+      year: 'numeric',
+      timeZone: 'UTC',
+    }).formatToParts(targetUtc);
+
+    const hijriDay = Number(parts.find(p => p.type === 'day')?.value);
+    const hijriMonth = Number(parts.find(p => p.type === 'month')?.value);
+    const hijriYear = Number(parts.find(p => p.type === 'year')?.value);
+
+    if (
+      Number.isFinite(hijriDay) &&
+      Number.isFinite(hijriMonth) &&
+      Number.isFinite(hijriYear) &&
+      hijriMonth >= 1 &&
+      hijriMonth <= 12 &&
+      hijriDay >= 1 &&
+      hijriDay <= 30 &&
+      hijriYear >= 1300
+    ) {
+      const monthName = HIJRI_MONTHS[hijriMonth - 1] ?? HIJRI_MONTHS[0];
+      return {
+        day: hijriDay,
+        month: hijriMonth,
+        monthName,
+        year: hijriYear,
+        formatted: `${hijriDay} ${monthName} ${hijriYear} AH`,
+      };
+    }
+  } catch {
+    // Fall back to calibrated tabular conversion
+  }
+
+  const shiftedUtc = new Date(Date.UTC(gYear, gMonth - 1, gDay + offsetDays - 1, 12, 0, 0));
+  const d = shiftedUtc.getUTCDate();
+  const m = shiftedUtc.getUTCMonth() + 1;
+  const y = shiftedUtc.getUTCFullYear();
 
   const jd =
     Math.floor((1461 * (y + 4800 + Math.floor((m - 14) / 12))) / 4) +
