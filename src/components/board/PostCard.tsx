@@ -1,13 +1,12 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import Link from 'next/link';
 import { motion } from 'framer-motion';
 import {
   Bookmark,
   ExternalLink,
   Globe,
-  Heart,
   Image as ImageIcon,
   Layers,
   Lock,
@@ -16,8 +15,13 @@ import {
   Trash2,
   Users,
 } from 'lucide-react';
-import { Post, PostType, PostVisibility } from '@/types';
+import { Post, PostType, PostVisibility, ReactionType } from '@/types';
 import { getSkill } from '@/config/skills';
+import { getPostReactionSummary } from '@/lib/db/posts';
+import {
+  CompactInlineReactionBar,
+  CompactPostReactionControl,
+} from '@/components/board/PostReactions';
 import { Badge } from '@/components/ui/Badge';
 import { UserAvatar } from '@/components/ui/UserAvatar';
 import { cn, formatRelativeTime } from '@/lib/utils';
@@ -26,10 +30,9 @@ export interface PostCardProps {
   post: Post;
   isOwner?: boolean;
   isBookmarked?: boolean;
-  isLiked?: boolean;
   onSelect?: (post: Post) => void;
   onToggleBookmark?: (postId: string) => void;
-  onToggleLike?: (postId: string) => void;
+  onReact?: (postId: string, reactionType: ReactionType) => void;
   onEdit?: (post: Post) => void;
   onDelete?: (postId: string) => void;
 }
@@ -62,13 +65,13 @@ export function PostCard({
   post,
   isOwner = false,
   isBookmarked = false,
-  isLiked = false,
   onSelect,
   onToggleBookmark,
-  onToggleLike,
+  onReact,
   onEdit,
   onDelete,
 }: PostCardProps) {
+  const [reactionTrayOpen, setReactionTrayOpen] = useState(false);
   const meta = typeMeta[post.type] ?? typeMeta.note;
   const TypeIcon = meta.icon;
   const skill = post.skill_tag ? getSkill(post.skill_tag) : undefined;
@@ -81,6 +84,7 @@ export function PostCard({
     ? `/u/${encodeURIComponent(post.profiles.username)}`
     : undefined;
   const previewText = post.content ? stripMarkdownPreview(post.content) : '';
+  const reactionSummary = getPostReactionSummary(post);
 
   return (
     <motion.article
@@ -90,13 +94,14 @@ export function PostCard({
       transition={{ duration: 0.22 }}
       onClick={() => onSelect?.(post)}
       className={cn(
-        'group mb-4 break-inside-avoid cursor-pointer overflow-hidden rounded-2xl border border-border bg-surface shadow-sm',
+        'group relative mb-4 break-inside-avoid cursor-pointer rounded-2xl border border-border bg-surface shadow-sm',
         'transition-all duration-200 hover:-translate-y-1 hover:border-primary/45 hover:shadow-lg',
+        reactionTrayOpen && 'z-30',
       )}
     >
       {/* Visual Header for Pin & Hybrid */}
       {post.image_url && (
-        <div className="relative overflow-hidden bg-bg">
+        <div className="relative overflow-hidden rounded-t-2xl bg-bg">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src={post.image_url}
@@ -212,7 +217,7 @@ export function PostCard({
             <Link
               href={authorHref}
               onClick={e => e.stopPropagation()}
-              className="flex items-center gap-2 min-w-0 rounded-lg py-0.5 pr-1 transition-colors hover:text-primary"
+              className="flex items-center gap-2 min-w-0 flex-1 rounded-lg py-0.5 pr-1 transition-colors hover:text-primary"
             >
               <UserAvatar
                 src={post.profiles?.avatar_url}
@@ -228,7 +233,7 @@ export function PostCard({
               </div>
             </Link>
           ) : (
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
               <UserAvatar
                 src={post.profiles?.avatar_url}
                 name={post.profiles?.full_name}
@@ -242,24 +247,19 @@ export function PostCard({
             </div>
           )}
 
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={e => {
-                e.stopPropagation();
-                onToggleLike?.(post.id);
-              }}
-              aria-label={isLiked ? 'Unlike post' : 'Like post'}
-              className={cn(
-                'inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium transition-colors',
-                isLiked
-                  ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
-                  : 'text-text-muted hover:bg-border/40 hover:text-text',
-              )}
-            >
-              <Heart className={cn('h-3.5 w-3.5', isLiked && 'fill-current')} />
-              <span>{post.likes_count ?? 0}</span>
-            </button>
+          <div className="shrink-0 flex items-center gap-1.5">
+            {isOwner ? (
+              <CompactPostReactionControl
+                summary={reactionSummary}
+                onReact={reactionType => onReact?.(post.id, reactionType)}
+                onTrayOpenChange={setReactionTrayOpen}
+              />
+            ) : (
+              <CompactInlineReactionBar
+                summary={reactionSummary}
+                onReact={reactionType => onReact?.(post.id, reactionType)}
+              />
+            )}
 
             <button
               type="button"

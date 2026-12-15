@@ -320,29 +320,79 @@ create policy "Users can delete own bookmarks"
   on public.post_bookmarks for delete
   using (auth.uid() = user_id);
 
--- 5. POST LIKES --------------------------------------------------------------
+-- 5. POST REACTIONS (post_likes) ---------------------------------------------
 create table if not exists public.post_likes (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users (id) on delete cascade,
   post_id uuid not null references public.posts (id) on delete cascade,
+  reaction_type text not null default 'love'
+    check (reaction_type in ('love', 'broken', 'giggles')),
   created_at timestamptz not null default now(),
   unique (user_id, post_id)
 );
 
+create index if not exists idx_post_likes_post_reaction
+  on public.post_likes (post_id, reaction_type);
+
 alter table public.post_likes enable row level security;
 
 drop policy if exists "Users can view own likes" on public.post_likes;
-create policy "Users can view own likes"
+drop policy if exists "Users can view reactions on visible posts" on public.post_likes;
+create policy "Users can view reactions on visible posts"
   on public.post_likes for select
-  using (auth.uid() = user_id);
+  using (
+    auth.uid() = user_id
+    or exists (
+      select 1 from public.posts p
+      where p.id = post_likes.post_id
+        and (
+          p.visibility = 'public'
+          or p.user_id = auth.uid()
+          or (
+            p.visibility = 'preferable'
+            and exists (
+              select 1 from public.post_shares ps
+              where ps.post_id = p.id
+                and ps.shared_with_user_id = auth.uid()
+            )
+          )
+        )
+    )
+  );
 
 drop policy if exists "Users can insert own likes" on public.post_likes;
-create policy "Users can insert own likes"
+drop policy if exists "Users can insert own reactions" on public.post_likes;
+create policy "Users can insert own reactions"
   on public.post_likes for insert
+  with check (
+    auth.uid() = user_id
+    and exists (
+      select 1 from public.posts p
+      where p.id = post_likes.post_id
+        and (
+          p.visibility = 'public'
+          or p.user_id = auth.uid()
+          or (
+            p.visibility = 'preferable'
+            and exists (
+              select 1 from public.post_shares ps
+              where ps.post_id = p.id
+                and ps.shared_with_user_id = auth.uid()
+            )
+          )
+        )
+    )
+  );
+
+drop policy if exists "Users can update own reactions" on public.post_likes;
+create policy "Users can update own reactions"
+  on public.post_likes for update
+  using (auth.uid() = user_id)
   with check (auth.uid() = user_id);
 
 drop policy if exists "Users can delete own likes" on public.post_likes;
-create policy "Users can delete own likes"
+drop policy if exists "Users can delete own reactions" on public.post_likes;
+create policy "Users can delete own reactions"
   on public.post_likes for delete
   using (auth.uid() = user_id);
 
@@ -364,6 +414,14 @@ begin
       set likes_count = greatest(0, likes_count - 1)
       where id = old.post_id;
     return old;
+  elsif (tg_op = 'UPDATE') and (new.post_id is distinct from old.post_id) then
+    update public.posts
+      set likes_count = greatest(0, likes_count - 1)
+      where id = old.post_id;
+    update public.posts
+      set likes_count = greatest(0, likes_count + 1)
+      where id = new.post_id;
+    return new;
   end if;
   return null;
 end;

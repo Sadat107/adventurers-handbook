@@ -18,14 +18,14 @@ import {
   User as UserIcon,
   Users,
 } from 'lucide-react';
-import { Post, PostVisibility } from '@/types';
+import { Post, PostVisibility, ReactionType } from '@/types';
 import {
+  applyReactionOptimisticUpdate,
   deletePost,
   getUserBookmarks,
-  getUserLikedPosts,
   getUserPosts,
   togglePostBookmark,
-  togglePostLike,
+  togglePostReaction,
 } from '@/lib/db/posts';
 import { mockProfile } from '@/lib/db/mock/mockData';
 import { useAuth } from '@/lib/hooks/useAuth';
@@ -60,7 +60,6 @@ export default function ProfilePage() {
 
   const [myPins, setMyPins] = useState<Post[]>([]);
   const [bookmarkedIds, setBookmarkedIds] = useState<string[]>([]);
-  const [likedIds, setLikedIds] = useState<string[]>([]);
   const [loadingPins, setLoadingPins] = useState(true);
   const [pinFilter, setPinFilter] = useState<PinVisibilityFilter>('all');
 
@@ -75,14 +74,12 @@ export default function ProfilePage() {
     }
     setLoadingPins(true);
     try {
-      const [mine, bookmarks, likes] = await Promise.all([
+      const [mine, bookmarks] = await Promise.all([
         getUserPosts(effectiveUserId),
         getUserBookmarks(effectiveUserId),
-        getUserLikedPosts(effectiveUserId),
       ]);
       setMyPins(mine);
       setBookmarkedIds(bookmarks);
-      setLikedIds(likes);
     } catch {
       addToast('error', 'Failed to load pins', 'Could not load your personal pins.');
     } finally {
@@ -102,23 +99,19 @@ export default function ProfilePage() {
     router.push('/auth');
   };
 
-  const handleToggleLike = async (postId: string) => {
+  const handleReact = async (postId: string, reactionType: ReactionType) => {
     if (!effectiveUserId) return;
-    const currentlyLiked = likedIds.includes(postId);
-    const delta = currentlyLiked ? -1 : 1;
+    const prevPost = myPins.find(p => p.id === postId);
 
-    setLikedIds(prev => (currentlyLiked ? prev.filter(id => id !== postId) : [...prev, postId]));
     setMyPins(list =>
-      list.map(p =>
-        p.id === postId
-          ? { ...p, likes_count: Math.max(0, (p.likes_count ?? 0) + delta) }
-          : p,
-      ),
+      list.map(p => (p.id === postId ? applyReactionOptimisticUpdate(p, reactionType) : p)),
     );
 
-    const { error } = await togglePostLike(effectiveUserId, postId, currentlyLiked);
+    const { error } = await togglePostReaction(effectiveUserId, postId, reactionType);
     if (error) {
-      loadMyPins();
+      if (prevPost) {
+        setMyPins(list => list.map(p => (p.id === postId ? prevPost : p)));
+      }
       addToast('error', 'Action failed', error.message);
     }
   };
@@ -154,7 +147,12 @@ export default function ProfilePage() {
     if (savedPost) {
       setMyPins(prev => {
         const exists = prev.some(p => p.id === savedPost.id);
-        return exists ? prev.map(p => (p.id === savedPost.id ? savedPost : p)) : [savedPost, ...prev];
+        const next = exists
+          ? prev.map(p => (p.id === savedPost.id ? savedPost : p))
+          : [savedPost, ...prev];
+        return [...next].sort(
+          (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
+        );
       });
     } else {
       loadMyPins();
@@ -402,9 +400,8 @@ export default function ProfilePage() {
                       posts={visiblePins}
                       currentUserId={activeProfile.id}
                       bookmarkedIds={bookmarkedIds}
-                      likedIds={likedIds}
                       onToggleBookmark={handleToggleBookmark}
-                      onToggleLike={handleToggleLike}
+                      onReact={handleReact}
                       onEdit={post => {
                         setEditingPost(post);
                         setCreatorOpen(true);

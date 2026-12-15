@@ -8,7 +8,6 @@ import {
   Bookmark,
   ExternalLink,
   Globe,
-  Heart,
   Image as ImageIcon,
   Layers,
   Lock,
@@ -17,9 +16,11 @@ import {
   Trash2,
   Users,
 } from 'lucide-react';
-import { Post, PostVisibility, ShareRecipient } from '@/types';
+import { Post, PostVisibility, ReactionType, ShareRecipient } from '@/types';
 import { getSkill } from '@/config/skills';
+import { getPostReactionSummary } from '@/lib/db/posts';
 import { getPostShareRecipients } from '@/lib/db/privacy';
+import { ModalReactionBar } from '@/components/board/PostReactions';
 import { formatRecipientLabel } from '@/components/board/RecipientPicker';
 import { Modal } from '@/components/ui/Modal';
 import { Badge } from '@/components/ui/Badge';
@@ -34,9 +35,8 @@ export interface PostModalProps {
   onDelete?: (postId: string) => void;
   onEdit?: (post: Post) => void;
   isBookmarked?: boolean;
-  isLiked?: boolean;
   onToggleBookmark?: (postId: string) => void;
-  onToggleLike?: (postId: string) => void;
+  onReact?: (postId: string, reactionType: ReactionType) => void;
 }
 
 export function PostModal({
@@ -46,9 +46,8 @@ export function PostModal({
   onDelete,
   onEdit,
   isBookmarked = false,
-  isLiked = false,
   onToggleBookmark,
-  onToggleLike,
+  onReact,
 }: PostModalProps) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [recipients, setRecipients] = useState<ShareRecipient[]>([]);
@@ -332,16 +331,11 @@ export function PostModal({
 
         {/* Footer Actions */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
-          <div className="flex items-center gap-2">
-            <Button
-              type="button"
-              variant={isLiked ? 'danger' : 'outline'}
-              size="sm"
-              onClick={() => onToggleLike?.(post.id)}
-              leftIcon={<Heart className={cn('h-4 w-4', isLiked && 'fill-current')} />}
-            >
-              {isLiked ? 'Liked' : 'Like'} ({post.likes_count ?? 0})
-            </Button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <ModalReactionBar
+              summary={getPostReactionSummary(post)}
+              onReact={reactionType => onReact?.(post.id, reactionType)}
+            />
 
             <Button
               type="button"

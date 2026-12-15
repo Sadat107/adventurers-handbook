@@ -9,6 +9,19 @@ export type Gender = 'male' | 'female' | 'prefer_not_to_say';
 export type PostType = 'pin' | 'note' | 'hybrid';
 export type PostVisibility = 'public' | 'private' | 'preferable';
 export type AvatarVisibility = 'public' | 'private' | 'preferable';
+export type ReactionType = 'love' | 'broken' | 'giggles';
+
+export interface ReactionCounts {
+  love: number;
+  broken: number;
+  giggles: number;
+}
+
+export interface PostReactionSummary {
+  counts: ReactionCounts;
+  total: number;
+  userReaction: ReactionType | null;
+}
 
 export interface Theme {
   id: ThemeId;
@@ -131,6 +144,7 @@ export interface Post {
   is_private?: boolean;
   shared_with_user_ids?: string[];
   likes_count?: number;
+  reaction_summary?: PostReactionSummary;
   created_at: string;
   updated_at: string;
   profiles?: {

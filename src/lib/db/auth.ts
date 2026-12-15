@@ -261,6 +261,7 @@ export async function deleteAccount(userId: string): Promise<{ error: Error | nu
       [
         'handbook-mock-bookmarks',
         'handbook-mock-likes',
+        'handbook-mock-reactions',
         'handbook-mock-progress',
         'handbook-mock-avatar-shares',
       ].forEach(key => {

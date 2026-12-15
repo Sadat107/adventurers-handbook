@@ -2,19 +2,27 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ArrowRight, FileText, Heart, Image as ImageIcon, Layers, PlusCircle, Sparkles } from 'lucide-react';
-import { Post, PostType } from '@/types';
+import { ArrowRight, FileText, Image as ImageIcon, Layers, PlusCircle, Sparkles } from 'lucide-react';
+import { Post, PostType, ReactionType } from '@/types';
 import { getSkill } from '@/config/skills';
-import { deletePost, getPublicPosts } from '@/lib/db/posts';
+import {
+  applyReactionOptimisticUpdate,
+  deletePost,
+  getPostReactionSummary,
+  getPublicPosts,
+  togglePostReaction,
+} from '@/lib/db/posts';
+import { mockProfile } from '@/lib/db/mock/mockData';
 import { useAuth } from '@/lib/hooks/useAuth';
 import { useToastContext } from '@/components/ui/Toast';
+import { CompactPostReactionControl } from '@/components/board/PostReactions';
 import { PostModal } from '@/components/board/PostModal';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { UserAvatar } from '@/components/ui/UserAvatar';
-import { formatRelativeTime } from '@/lib/utils';
+import { cn, formatRelativeTime } from '@/lib/utils';
 
 const typeBadgeMeta: Record<PostType, { label: string; icon: React.ReactNode }> = {
   pin: { label: 'Pin', icon: <ImageIcon className="h-3 w-3" /> },
@@ -29,25 +37,45 @@ export interface RelatedCommunityPostsProps {
 
 export function RelatedCommunityPosts({ skillSlug, skillTitle: skillTitleProp }: RelatedCommunityPostsProps) {
   const skillTitle = skillTitleProp ?? getSkill(skillSlug)?.title ?? skillSlug;
-  const { user } = useAuth();
+  const { user, isMockMode } = useAuth();
+  const effectiveUserId = user?.id ?? (isMockMode ? mockProfile.id : undefined);
   const { addToast } = useToastContext();
   const [posts, setPosts] = useState<Post[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedPost, setSelectedPost] = useState<Post | null>(null);
+  const [openTrayPostId, setOpenTrayPostId] = useState<string | null>(null);
 
   const loadPosts = useCallback(async () => {
     setLoading(true);
     try {
-      const data = await getPublicPosts(skillSlug, user?.id);
+      const data = await getPublicPosts(skillSlug, effectiveUserId);
       setPosts(data);
     } finally {
       setLoading(false);
     }
-  }, [skillSlug, user?.id]);
+  }, [skillSlug, effectiveUserId]);
 
   useEffect(() => {
     loadPosts();
   }, [loadPosts]);
+
+  const handleReact = async (postId: string, reactionType: ReactionType) => {
+    if (!effectiveUserId) {
+      addToast('info', 'Sign in to react', 'Sign in to react to community posts.');
+      return;
+    }
+    const prevPost = posts.find(p => p.id === postId);
+    setPosts(list =>
+      list.map(p => (p.id === postId ? applyReactionOptimisticUpdate(p, reactionType) : p)),
+    );
+    const { error } = await togglePostReaction(effectiveUserId, postId, reactionType);
+    if (error) {
+      if (prevPost) {
+        setPosts(list => list.map(p => (p.id === postId ? prevPost : p)));
+      }
+      addToast('error', 'Action failed', error.message);
+    }
+  };
 
   const handleDelete = async (postId: string) => {
     const { error } = await deletePost(postId);
@@ -120,14 +148,24 @@ export function RelatedCommunityPosts({ skillSlug, skillTitle: skillTitleProp }:
                 const badgeInfo = typeBadgeMeta[post.type] ?? typeBadgeMeta.note;
 
                 return (
-                  <button
+                  <div
                     key={post.id}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     onClick={() => setSelectedPost(post)}
-                    className="group flex flex-col overflow-hidden rounded-xl border border-border bg-bg/50 text-left transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/45 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                    onKeyDown={e => {
+                      if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                        e.preventDefault();
+                        setSelectedPost(post);
+                      }
+                    }}
+                    className={cn(
+                      'group relative flex cursor-pointer flex-col rounded-xl border border-border bg-bg/50 text-left transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/45 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
+                      openTrayPostId === post.id && 'z-30',
+                    )}
                   >
                     {post.image_url && (
-                      <div className="relative h-32 w-full overflow-hidden bg-border/30">
+                      <div className="relative h-32 w-full overflow-hidden rounded-t-xl bg-border/30">
                         {/* eslint-disable-next-line @next/next/no-img-element */}
                         <img
                           src={post.image_url}
@@ -171,13 +209,14 @@ export function RelatedCommunityPosts({ skillSlug, skillTitle: skillTitleProp }:
                           />
                           <span className="truncate font-medium">{authorName}</span>
                         </span>
-                        <span className="inline-flex items-center gap-1">
-                          <Heart className="h-3.5 w-3.5 text-rose-500" />
-                          {post.likes_count ?? 0}
-                        </span>
+                        <CompactPostReactionControl
+                          summary={getPostReactionSummary(post)}
+                          onReact={reactionType => handleReact(post.id, reactionType)}
+                          onTrayOpenChange={open => setOpenTrayPostId(open ? post.id : null)}
+                        />
                       </div>
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -187,9 +226,10 @@ export function RelatedCommunityPosts({ skillSlug, skillTitle: skillTitleProp }:
 
       {selectedPost && (
         <PostModal
-          post={selectedPost}
+          post={posts.find(p => p.id === selectedPost.id) ?? selectedPost}
           onClose={() => setSelectedPost(null)}
-          isOwner={Boolean(user && selectedPost.user_id === user.id)}
+          isOwner={Boolean(effectiveUserId && selectedPost.user_id === effectiveUserId)}
+          onReact={handleReact}
           onDelete={() => handleDelete(selectedPost.id)}
         />
       )}

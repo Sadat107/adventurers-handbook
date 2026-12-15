@@ -16,16 +16,16 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { Post, PostType } from '@/types';
+import { Post, PostType, ReactionType } from '@/types';
 import { skills } from '@/config/skills';
 import {
+  applyReactionOptimisticUpdate,
   deletePost,
   getPosts,
   getSharedWithMePosts,
   getUserBookmarks,
-  getUserLikedPosts,
   togglePostBookmark,
-  togglePostLike,
+  togglePostReaction,
 } from '@/lib/db/posts';
 import { useAuth } from '@/lib/hooks/useAuth';
 import { useLanguage } from '@/context/LanguageContext';
@@ -63,7 +63,6 @@ function BoardContent() {
   const [publicPosts, setPublicPosts] = useState<Post[]>([]);
   const [sharedPosts, setSharedPosts] = useState<Post[]>([]);
   const [bookmarkedIds, setBookmarkedIds] = useState<string[]>([]);
-  const [likedIds, setLikedIds] = useState<string[]>([]);
   const [loadingPosts, setLoadingPosts] = useState(true);
 
   const [creatorOpen, setCreatorOpen] = useState(
@@ -90,17 +89,15 @@ function BoardContent() {
   const loadBoardData = useCallback(async () => {
     setLoadingPosts(true);
     try {
-      const [pub, shared, bookmarks, likes] = await Promise.all([
+      const [pub, shared, bookmarks] = await Promise.all([
         getPosts(undefined, effectiveUserId),
         effectiveUserId ? getSharedWithMePosts(effectiveUserId) : Promise.resolve([]),
         effectiveUserId ? getUserBookmarks(effectiveUserId) : Promise.resolve([]),
-        effectiveUserId ? getUserLikedPosts(effectiveUserId) : Promise.resolve([]),
       ]);
       // Strictly keep ONLY public posts in Community Feed
       setPublicPosts(pub.filter(p => (p.visibility ?? (p.is_public ? 'public' : 'private')) === 'public'));
       setSharedPosts(shared);
       setBookmarkedIds(bookmarks);
-      setLikedIds(likes);
     } catch {
       addToast('error', 'Failed to load board', 'Could not fetch posts right now.');
     } finally {
@@ -114,38 +111,30 @@ function BoardContent() {
     }
   }, [authLoading, loadBoardData]);
 
-  const handleToggleLike = async (postId: string) => {
+  const handleReact = async (postId: string, reactionType: ReactionType) => {
     if (!effectiveUserId) {
-      addToast('info', 'Sign in to like posts', 'Create or sign into an account to save likes.');
+      addToast('info', 'Sign in to react', 'Create or sign into an account to react to posts.');
       return;
     }
 
-    const currentlyLiked = likedIds.includes(postId);
-    const delta = currentlyLiked ? -1 : 1;
+    const prevPublic = publicPosts.find(p => p.id === postId);
+    const prevShared = sharedPosts.find(p => p.id === postId);
 
-    setLikedIds(prev =>
-      currentlyLiked ? prev.filter(id => id !== postId) : [...prev, postId],
-    );
     setPublicPosts(list =>
-      list.map(p =>
-        p.id === postId
-          ? { ...p, likes_count: Math.max(0, (p.likes_count ?? 0) + delta) }
-          : p,
-      ),
+      list.map(p => (p.id === postId ? applyReactionOptimisticUpdate(p, reactionType) : p)),
+    );
+    setSharedPosts(list =>
+      list.map(p => (p.id === postId ? applyReactionOptimisticUpdate(p, reactionType) : p)),
     );
 
-    const { error } = await togglePostLike(effectiveUserId, postId, currentlyLiked);
+    const { error } = await togglePostReaction(effectiveUserId, postId, reactionType);
     if (error) {
-      setLikedIds(prev =>
-        currentlyLiked ? [...prev, postId] : prev.filter(id => id !== postId),
-      );
-      setPublicPosts(list =>
-        list.map(p =>
-          p.id === postId
-            ? { ...p, likes_count: Math.max(0, (p.likes_count ?? 0) - delta) }
-            : p,
-        ),
-      );
+      if (prevPublic) {
+        setPublicPosts(list => list.map(p => (p.id === postId ? prevPublic : p)));
+      }
+      if (prevShared) {
+        setSharedPosts(list => list.map(p => (p.id === postId ? prevShared : p)));
+      }
       addToast('error', 'Action failed', error.message);
     }
   };
@@ -208,12 +197,20 @@ function BoardContent() {
   const handleCreatorSuccess = (savedPost?: Post) => {
     closeCreatorModal();
     if (savedPost) {
+      const sortNewest = (items: Post[]) =>
+        [...items].sort(
+          (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
+        );
       const vis = savedPost.visibility ?? (savedPost.is_public ? 'public' : 'private');
       if (vis === 'public') {
         setPublicPosts(prev => {
           const exists = prev.some(p => p.id === savedPost.id);
-          return exists ? prev.map(p => (p.id === savedPost.id ? savedPost : p)) : [savedPost, ...prev];
+          const next = exists
+            ? prev.map(p => (p.id === savedPost.id ? savedPost : p))
+            : [savedPost, ...prev];
+          return sortNewest(next);
         });
+        setSharedPosts(prev => prev.filter(p => p.id !== savedPost.id));
         if (selectedSkill !== 'all' && savedPost.skill_tag !== selectedSkill) {
           setSelectedSkill('all');
         }
@@ -491,9 +488,8 @@ function BoardContent() {
             posts={filteredPosts}
             currentUserId={effectiveUserId}
             bookmarkedIds={bookmarkedIds}
-            likedIds={likedIds}
             onToggleBookmark={handleToggleBookmark}
-            onToggleLike={handleToggleLike}
+            onReact={handleReact}
             onEdit={openEditModal}
             onDelete={handleDeletePost}
             emptyTitle={

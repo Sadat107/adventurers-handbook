@@ -268,13 +268,19 @@ export function PostCreator({
           is_private: !isPublicFlag,
           shared_with_user_ids: recipientIds,
         };
-        const { error } = await updatePost(initialPost.id, updates, effectiveUser.id);
+        const { updatedAt, error } = await updatePost(initialPost.id, updates, effectiveUser.id);
 
         if (error) {
           addToast('error', 'Update failed', error.message);
           return;
         }
-        savedPost = { ...initialPost, ...updates, updated_at: new Date().toISOString() };
+        const timestamp = updatedAt ?? new Date().toISOString();
+        savedPost = {
+          ...initialPost,
+          ...updates,
+          created_at: timestamp,
+          updated_at: timestamp,
+        };
         addToast('success', 'Post updated', `"${trimmedTitle}" has been saved.`);
       } else {
         const { data, error } = await createPost({

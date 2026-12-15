@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import { LayoutGrid } from 'lucide-react';
-import { Post } from '@/types';
+import { Post, ReactionType } from '@/types';
 import { PostCard } from '@/components/board/PostCard';
 import { PostModal } from '@/components/board/PostModal';
 
@@ -10,9 +10,8 @@ export interface MasonryGridProps {
   posts: Post[];
   currentUserId?: string;
   bookmarkedIds?: string[];
-  likedIds?: string[];
   onToggleBookmark?: (postId: string) => void;
-  onToggleLike?: (postId: string) => void;
+  onReact?: (postId: string, reactionType: ReactionType) => void;
   onEdit?: (post: Post) => void;
   onDelete?: (postId: string) => void;
   emptyTitle?: string;
@@ -23,9 +22,8 @@ export function MasonryGrid({
   posts,
   currentUserId,
   bookmarkedIds = [],
-  likedIds = [],
   onToggleBookmark,
-  onToggleLike,
+  onReact,
   onEdit,
   onDelete,
   emptyTitle = 'No posts found',
@@ -60,10 +58,9 @@ export function MasonryGrid({
               post={post}
               isOwner={isOwner}
               isBookmarked={bookmarkedIds.includes(post.id)}
-              isLiked={likedIds.includes(post.id)}
               onSelect={setSelectedPost}
               onToggleBookmark={onToggleBookmark}
-              onToggleLike={onToggleLike}
+              onReact={onReact}
               onEdit={onEdit}
               onDelete={onDelete}
             />
@@ -77,9 +74,8 @@ export function MasonryGrid({
           onClose={() => setSelectedPost(null)}
           isOwner={Boolean(currentUserId && activePost.user_id === currentUserId)}
           isBookmarked={bookmarkedIds.includes(activePost.id)}
-          isLiked={likedIds.includes(activePost.id)}
           onToggleBookmark={onToggleBookmark}
-          onToggleLike={onToggleLike}
+          onReact={onReact}
           onEdit={post => {
             setSelectedPost(null);
             onEdit?.(post);

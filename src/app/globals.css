@@ -22,6 +22,17 @@
   --accent-secondary-text: var(--color-accent);
   --primary: var(--color-primary);
   --font-script-fallback: system-ui, sans-serif;
+
+  /* Light theme reaction tokens */
+  --reaction-love: #E11D48;
+  --reaction-love-bg: rgba(225, 29, 72, 0.13);
+  --reaction-love-border: rgba(225, 29, 72, 0.4);
+  --reaction-broken: #475569;
+  --reaction-broken-bg: rgba(71, 85, 105, 0.13);
+  --reaction-broken-border: rgba(71, 85, 105, 0.4);
+  --reaction-giggles: #D97706;
+  --reaction-giggles-bg: rgba(217, 119, 6, 0.14);
+  --reaction-giggles-border: rgba(217, 119, 6, 0.42);
 }
 
 [data-theme='off-white'] {
@@ -66,6 +77,15 @@
   --color-text-muted: #94A3B8;
   --color-border: #1E3A5F;
   --color-accent: #38BDF8;
+  --reaction-love: #F43F5E;
+  --reaction-love-bg: rgba(244, 63, 94, 0.15);
+  --reaction-love-border: rgba(244, 63, 94, 0.45);
+  --reaction-broken: #94A3B8;
+  --reaction-broken-bg: rgba(148, 163, 184, 0.15);
+  --reaction-broken-border: rgba(148, 163, 184, 0.45);
+  --reaction-giggles: #FBBF24;
+  --reaction-giggles-bg: rgba(251, 191, 36, 0.15);
+  --reaction-giggles-border: rgba(251, 191, 36, 0.45);
 }
 
 [data-theme='carbon-black'] {
@@ -92,6 +112,16 @@
   --color-primary-hover: #DC1E2E;
   --accent-primary: #C41624;
   --primary: #C41624;
+
+  --reaction-love: #F43F5E;
+  --reaction-love-bg: rgba(244, 63, 94, 0.15);
+  --reaction-love-border: rgba(244, 63, 94, 0.45);
+  --reaction-broken: #94A3B8;
+  --reaction-broken-bg: rgba(148, 163, 184, 0.15);
+  --reaction-broken-border: rgba(148, 163, 184, 0.45);
+  --reaction-giggles: #FBBF24;
+  --reaction-giggles-bg: rgba(251, 191, 36, 0.15);
+  --reaction-giggles-border: rgba(251, 191, 36, 0.45);
 }
 
 /* Harmonized Smoked Amethyst secondary containers & pills under Carbon Black */
@@ -115,6 +145,15 @@
   --color-text-muted: #86C8B4;
   --color-border: #164237;
   --color-accent: #34D399;
+  --reaction-love: #F43F5E;
+  --reaction-love-bg: rgba(244, 63, 94, 0.15);
+  --reaction-love-border: rgba(244, 63, 94, 0.45);
+  --reaction-broken: #94A3B8;
+  --reaction-broken-bg: rgba(148, 163, 184, 0.15);
+  --reaction-broken-border: rgba(148, 163, 184, 0.45);
+  --reaction-giggles: #FBBF24;
+  --reaction-giggles-bg: rgba(251, 191, 36, 0.15);
+  --reaction-giggles-border: rgba(251, 191, 36, 0.45);
 }
 
 * {
@@ -154,3 +193,38 @@ html, body {
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: var(--color-border); border-radius: 999px; }
 ::-webkit-scrollbar-thumb:hover { background: var(--color-text-muted); }
+
+/* Post Reaction Micro-Interactions */
+@keyframes reaction-love-pulse {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.18); }
+  100% { transform: scale(1); }
+}
+
+@keyframes reaction-broken-shiver {
+  0% { transform: translate(0, 0); }
+  25% { transform: translate(-1.5px, 1.5px); }
+  50% { transform: translate(1.5px, 1.5px); }
+  75% { transform: translate(-1px, 0.5px); }
+  100% { transform: translate(0, 0); }
+}
+
+@keyframes reaction-giggles-jiggle {
+  0% { transform: rotate(0deg); }
+  25% { transform: rotate(-11deg) scale(1.06); }
+  55% { transform: rotate(10deg) scale(1.06); }
+  80% { transform: rotate(-5deg); }
+  100% { transform: rotate(0deg) scale(1); }
+}
+
+.animate-reaction-love {
+  animation: reaction-love-pulse 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.animate-reaction-broken {
+  animation: reaction-broken-shiver 0.36s ease-in-out;
+}
+
+.animate-reaction-giggles {
+  animation: reaction-giggles-jiggle 0.4s ease-in-out;
+}

@@ -3,14 +3,15 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { ArrowLeft, Award, Layers, Lock, ShieldAlert, User as UserIcon } from 'lucide-react';
-import { PublicProfileView } from '@/types';
+import { PublicProfileView, ReactionType } from '@/types';
 import { skills } from '@/config/skills';
 import { getVisitorProfileView } from '@/lib/db/privacy';
 import {
+  applyReactionOptimisticUpdate,
+  attachPostReactionSummaries,
   getUserBookmarks,
-  getUserLikedPosts,
   togglePostBookmark,
-  togglePostLike,
+  togglePostReaction,
 } from '@/lib/db/posts';
 import { mockProfile } from '@/lib/db/mock/mockData';
 import { useAuth } from '@/lib/hooks/useAuth';
@@ -36,19 +37,21 @@ export function VisitorProfileView({ username }: VisitorProfileViewProps) {
   const [profileView, setProfileView] = useState<PublicProfileView | null>(null);
   const [loading, setLoading] = useState(true);
   const [bookmarkedIds, setBookmarkedIds] = useState<string[]>([]);
-  const [likedIds, setLikedIds] = useState<string[]>([]);
 
   const loadVisitorData = useCallback(async () => {
     setLoading(true);
     try {
-      const [view, bookmarks, likes] = await Promise.all([
+      const [view, bookmarks] = await Promise.all([
         getVisitorProfileView(username, viewerId),
         viewerId ? getUserBookmarks(viewerId) : Promise.resolve([]),
-        viewerId ? getUserLikedPosts(viewerId) : Promise.resolve([]),
       ]);
-      setProfileView(view);
+      if (view && view.posts.length > 0) {
+        const hydratedPosts = await attachPostReactionSummaries(view.posts, viewerId);
+        setProfileView({ ...view, posts: hydratedPosts });
+      } else {
+        setProfileView(view);
+      }
       setBookmarkedIds(bookmarks);
-      setLikedIds(likes);
     } finally {
       setLoading(false);
     }
@@ -60,27 +63,36 @@ export function VisitorProfileView({ username }: VisitorProfileViewProps) {
     }
   }, [authLoading, loadVisitorData]);
 
-  const handleToggleLike = async (postId: string) => {
+  const handleReact = async (postId: string, reactionType: ReactionType) => {
     if (!viewerId) {
-      addToast('info', 'Sign in to like posts', 'Sign in to interact with community posts.');
+      addToast('info', 'Sign in to react', 'Sign in to react to community posts.');
       return;
     }
-    const currentlyLiked = likedIds.includes(postId);
-    const delta = currentlyLiked ? -1 : 1;
-    setLikedIds(prev => (currentlyLiked ? prev.filter(id => id !== postId) : [...prev, postId]));
+    const prevPost = profileView?.posts.find(p => p.id === postId);
     setProfileView(prev =>
       prev
         ? {
             ...prev,
             posts: prev.posts.map(p =>
-              p.id === postId
-                ? { ...p, likes_count: Math.max(0, (p.likes_count ?? 0) + delta) }
-                : p,
+              p.id === postId ? applyReactionOptimisticUpdate(p, reactionType) : p,
             ),
           }
         : prev,
     );
-    await togglePostLike(viewerId, postId, currentlyLiked);
+    const { error } = await togglePostReaction(viewerId, postId, reactionType);
+    if (error) {
+      if (prevPost) {
+        setProfileView(prev =>
+          prev
+            ? {
+                ...prev,
+                posts: prev.posts.map(p => (p.id === postId ? prevPost : p)),
+              }
+            : prev,
+        );
+      }
+      addToast('error', 'Action failed', error.message);
+    }
   };
 
   const handleToggleBookmark = async (postId: string) => {
@@ -275,9 +287,8 @@ export function VisitorProfileView({ username }: VisitorProfileViewProps) {
                     posts={profileView.posts}
                     currentUserId={viewerId}
                     bookmarkedIds={bookmarkedIds}
-                    likedIds={likedIds}
                     onToggleBookmark={handleToggleBookmark}
-                    onToggleLike={handleToggleLike}
+                    onReact={handleReact}
                     emptyTitle="No visible pins yet"
                     emptyDescription="This adventurer has not shared any pins visible to you yet."
                   />
