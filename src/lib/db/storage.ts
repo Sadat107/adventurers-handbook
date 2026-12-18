@@ -1,7 +1,10 @@
 import { getSupabaseClient, isMockMode } from './client';
+import { compressAvatarImage, compressPinImage } from '@/lib/imageCompression';
 
 export const POST_IMAGES_BUCKET = 'post-images';
 export const AVATARS_BUCKET = 'avatars';
+export const MAX_RAW_IMAGE_BYTES = 25 * 1024 * 1024;
+export const MAX_COMPRESSED_IMAGE_BYTES = 5 * 1024 * 1024;
 
 const MOCK_AVATARS_KEY = 'handbook-mock-avatars';
 const signedAvatarCache = new Map<string, { url: string; expiresAt: number }>();
@@ -13,6 +16,25 @@ function fileToDataUrl(file: File | Blob): Promise<string> {
     reader.onerror = () => reject(new Error('Failed to read image file'));
     reader.readAsDataURL(file);
   });
+}
+
+function getExtensionFromFile(file: File): string {
+  switch (file.type) {
+    case 'image/webp':
+      return 'webp';
+    case 'image/jpeg':
+      return 'jpg';
+    case 'image/png':
+      return 'png';
+    case 'image/gif':
+      return 'gif';
+    case 'image/svg+xml':
+      return 'svg';
+    default: {
+      const fromName = file.name.split('.').pop()?.toLowerCase();
+      return fromName && /^[a-z0-9]+$/.test(fromName) ? fromName : 'webp';
+    }
+  }
 }
 
 function readMockAvatars(): Record<string, string> {
@@ -51,67 +73,82 @@ export function invalidateAvatarCache(pathOrUserId?: string | null) {
 }
 
 /**
- * Compresses an image client-side before storing into the private `avatars` bucket.
+ * Extracts the exact Supabase Storage object key for `bucket` from either a raw key
+ * (`userId/file.webp`) or a full public/signed Supabase Storage URL.
+ * Returns `null` for external third-party URLs, `data:`, `blob:`, other buckets, or empty inputs.
  */
-async function compressAvatarFile(
-  file: File,
-): Promise<{ blob: Blob; ext: 'webp' | 'jpg'; dataUrl: string }> {
-  if (typeof document === 'undefined') {
-    const dataUrl = await fileToDataUrl(file);
-    return { blob: file, ext: 'jpg', dataUrl };
+export function extractStoragePath(
+  urlOrPath: string | null | undefined,
+  bucket: string,
+): string | null {
+  if (!urlOrPath || typeof urlOrPath !== 'string' || !bucket) return null;
+  const trimmed = urlOrPath.trim();
+  if (!trimmed || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) {
+    return null;
   }
 
-  const objectUrl = URL.createObjectURL(file);
+  const withoutQuery = trimmed.split('?')[0]?.split('#')[0] ?? '';
+  if (!withoutQuery) return null;
+
+  const escapedBucket = bucket.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+  if (/^https?:\/\//i.test(withoutQuery)) {
+    const storageMatch = withoutQuery.match(
+      new RegExp(`/storage/v1/object/(?:(?:public|sign|authenticated)/)?${escapedBucket}/(.+)$`),
+    );
+    if (!storageMatch?.[1]) return null;
+    try {
+      const decoded = decodeURIComponent(storageMatch[1]).replace(/^\/+/, '');
+      return decoded && !decoded.includes('..') ? decoded : null;
+    } catch {
+      return null;
+    }
+  }
+
+  if (withoutQuery.includes('://')) {
+    return null;
+  }
+
+  let relative = withoutQuery.replace(/^\/+/, '');
+  if (relative.startsWith(`${bucket}/`)) {
+    relative = relative.slice(bucket.length + 1);
+  }
+
   try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('Could not decode image file.'));
-      el.src = objectUrl;
-    });
-
-    const maxDim = 512;
-    const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-    const width = Math.max(1, Math.round(img.width * scale));
-    const height = Math.max(1, Math.round(img.height * scale));
-
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      const dataUrl = await fileToDataUrl(file);
-      return { blob: file, ext: 'jpg', dataUrl };
-    }
-
-    ctx.drawImage(img, 0, 0, width, height);
-
-    const webpBlob = await new Promise<Blob | null>(resolve =>
-      canvas.toBlob(b => resolve(b), 'image/webp', 0.85),
-    );
-    if (webpBlob && webpBlob.type === 'image/webp') {
-      const dataUrl = await fileToDataUrl(webpBlob);
-      return { blob: webpBlob, ext: 'webp', dataUrl };
-    }
-
-    const jpgBlob = await new Promise<Blob | null>(resolve =>
-      canvas.toBlob(b => resolve(b), 'image/jpeg', 0.85),
-    );
-    if (jpgBlob) {
-      const dataUrl = await fileToDataUrl(jpgBlob);
-      return { blob: jpgBlob, ext: 'jpg', dataUrl };
-    }
-
-    const dataUrl = await fileToDataUrl(file);
-    return { blob: file, ext: 'jpg', dataUrl };
-  } finally {
-    URL.revokeObjectURL(objectUrl);
+    const decoded = decodeURIComponent(relative).replace(/^\/+/, '');
+    return decoded && !decoded.includes('..') ? decoded : null;
+  } catch {
+    return null;
   }
 }
 
 /**
- * Uploads an image file to the public `post-images` Supabase Storage bucket.
- * Falls back to a local DataURL preview when running in Demo / Mock Mode.
+ * Best-effort removal of a Supabase Storage object via `supabase.storage.from(bucket).remove(...)`.
+ * Logs a warning on failure without blocking caller workflows.
+ */
+export async function deleteStorageFile(
+  bucket: string,
+  urlOrPath: string | null | undefined,
+): Promise<void> {
+  if (isMockMode) return;
+  const path = extractStoragePath(urlOrPath, bucket);
+  if (!path) return;
+
+  try {
+    const client = getSupabaseClient();
+    if (!client) return;
+    const { error } = await client.storage.from(bucket).remove([path]);
+    if (error) {
+      console.warn(`[storage] Failed to remove ${bucket}/${path}:`, error.message);
+    }
+  } catch (err) {
+    console.warn(`[storage] Error removing ${bucket}/${path}:`, err);
+  }
+}
+
+/**
+ * Compresses and uploads an image file (up to 25 MB raw, <= 5 MB compressed)
+ * to the public `post-images` Supabase Storage bucket, or returns a local preview in Demo Mode.
  */
 export async function uploadPostImage(
   file: File,
@@ -120,17 +157,25 @@ export async function uploadPostImage(
   if (!file.type.startsWith('image/')) {
     return { url: null, error: new Error('Please choose a valid image file.') };
   }
-  if (file.size > 5 * 1024 * 1024) {
-    return { url: null, error: new Error('Image must be smaller than 5 MB.') };
+  if (file.size > MAX_RAW_IMAGE_BYTES) {
+    return { url: null, error: new Error('Image must be smaller than 25 MB.') };
+  }
+
+  const optimizedFile = await compressPinImage(file);
+  if (optimizedFile.size > MAX_COMPRESSED_IMAGE_BYTES) {
+    return {
+      url: null,
+      error: new Error('Compressed image still exceeds 5 MB. Try a slightly smaller photo.'),
+    };
   }
 
   if (isMockMode) {
     try {
-      const dataUrl = await fileToDataUrl(file);
+      const dataUrl = await fileToDataUrl(optimizedFile);
       return { url: dataUrl, error: null };
     } catch {
       try {
-        const objectUrl = URL.createObjectURL(file);
+        const objectUrl = URL.createObjectURL(optimizedFile);
         return { url: objectUrl, error: null };
       } catch (err) {
         return { url: null, error: err instanceof Error ? err : new Error('Upload failed') };
@@ -139,12 +184,17 @@ export async function uploadPostImage(
   }
 
   const client = getSupabaseClient()!;
-  const ext = file.name.split('.').pop()?.toLowerCase() || 'png';
+  const ext = getExtensionFromFile(optimizedFile);
   const filePath = `${userId}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+  const contentType = optimizedFile.type || 'image/webp';
 
   const { error: uploadError } = await client.storage
     .from(POST_IMAGES_BUCKET)
-    .upload(filePath, file, { cacheControl: '3600', upsert: false });
+    .upload(filePath, optimizedFile, {
+      cacheControl: '31536000',
+      upsert: false,
+      contentType,
+    });
 
   if (uploadError) {
     return { url: null, error: new Error(uploadError.message) };
@@ -155,7 +205,8 @@ export async function uploadPostImage(
 }
 
 /**
- * Compresses and uploads a user avatar into `{userId}/avatar.{ext}` in the private `avatars` bucket.
+ * Compresses and uploads a user avatar into `{userId}/avatar.{ext}` in the private `avatars` bucket,
+ * cleaning up any previous avatar object strictly after the profile update succeeds.
  */
 export async function uploadProfileAvatar(
   file: File,
@@ -165,32 +216,41 @@ export async function uploadProfileAvatar(
   if (!file.type.startsWith('image/')) {
     return { path: null, previewUrl: null, error: new Error('Please choose a valid image file.') };
   }
-  if (file.size > 10 * 1024 * 1024) {
-    return { path: null, previewUrl: null, error: new Error('Image must be smaller than 10 MB.') };
+  if (file.size > MAX_RAW_IMAGE_BYTES) {
+    return { path: null, previewUrl: null, error: new Error('Image must be smaller than 25 MB.') };
   }
 
-  const { blob, ext, dataUrl } = await compressAvatarFile(file);
+  const optimizedFile = await compressAvatarImage(file);
+  if (optimizedFile.size > MAX_COMPRESSED_IMAGE_BYTES) {
+    return {
+      path: null,
+      previewUrl: null,
+      error: new Error('Compressed avatar still exceeds 5 MB. Please choose another image.'),
+    };
+  }
+
+  const ext = getExtensionFromFile(optimizedFile);
   const avatarPath = `${userId}/avatar.${ext}`;
+  const contentType = optimizedFile.type || 'image/webp';
+  const previewDataUrl = await fileToDataUrl(optimizedFile);
 
   if (isMockMode) {
     const map = readMockAvatars();
-    map[userId] = dataUrl;
+    map[userId] = previewDataUrl;
     writeMockAvatars(map);
     invalidateAvatarCache(userId);
-    return { path: avatarPath, previewUrl: dataUrl, error: null };
+    return { path: avatarPath, previewUrl: previewDataUrl, error: null };
   }
 
   const client = getSupabaseClient()!;
 
-  if (previousAvatarPath && previousAvatarPath !== avatarPath) {
-    await client.storage.from(AVATARS_BUCKET).remove([previousAvatarPath]).catch(() => {});
-  }
-
-  const { error: uploadError } = await client.storage.from(AVATARS_BUCKET).upload(avatarPath, blob, {
-    cacheControl: '3600',
-    upsert: true,
-    contentType: blob.type || (ext === 'webp' ? 'image/webp' : 'image/jpeg'),
-  });
+  const { error: uploadError } = await client.storage
+    .from(AVATARS_BUCKET)
+    .upload(avatarPath, optimizedFile, {
+      cacheControl: '3600',
+      upsert: true,
+      contentType,
+    });
 
   if (uploadError) {
     return { path: null, previewUrl: null, error: new Error(uploadError.message) };
@@ -208,15 +268,24 @@ export async function uploadProfileAvatar(
     .eq('id', userId);
 
   if (profileErr) {
-    return { path: avatarPath, previewUrl: dataUrl, error: new Error(profileErr.message) };
+    if (previousAvatarPath !== avatarPath) {
+      await deleteStorageFile(AVATARS_BUCKET, avatarPath);
+    }
+    return { path: avatarPath, previewUrl: previewDataUrl, error: new Error(profileErr.message) };
+  }
+
+  // Delete previous avatar path strictly after profile update succeeds
+  if (previousAvatarPath && previousAvatarPath !== avatarPath) {
+    await deleteStorageFile(AVATARS_BUCKET, previousAvatarPath);
   }
 
   const signed = await getSignedAvatarUrl(avatarPath);
-  return { path: avatarPath, previewUrl: signed || dataUrl, error: null };
+  return { path: avatarPath, previewUrl: signed || previewDataUrl, error: null };
 }
 
 /**
- * Deletes the user's avatar from the private `avatars` bucket and clears `avatar_path`.
+ * Clears `avatar_path` on the user's profile and removes the stored avatar object(s)
+ * from the private `avatars` bucket once the profile update succeeds.
  */
 export async function removeProfileAvatar(
   userId: string,
@@ -232,22 +301,6 @@ export async function removeProfileAvatar(
   }
 
   const client = getSupabaseClient()!;
-  const pathsToRemove = Array.from(
-    new Set(
-      [
-        existingAvatarPath,
-        `${userId}/avatar.webp`,
-        `${userId}/avatar.jpg`,
-        `${userId}/avatar.jpeg`,
-        `${userId}/avatar.png`,
-      ].filter((p): p is string => Boolean(p)),
-    ),
-  );
-
-  if (pathsToRemove.length > 0) {
-    await client.storage.from(AVATARS_BUCKET).remove(pathsToRemove).catch(() => {});
-  }
-
   const { error } = await client
     .from('profiles')
     .update({
@@ -257,7 +310,17 @@ export async function removeProfileAvatar(
     })
     .eq('id', userId);
 
-  return { error: error ? new Error(error.message) : null };
+  if (error) {
+    return { error: new Error(error.message) };
+  }
+
+  const candidates = existingAvatarPath
+    ? [existingAvatarPath]
+    : [`${userId}/avatar.webp`, `${userId}/avatar.jpg`, `${userId}/avatar.jpeg`, `${userId}/avatar.png`];
+
+  await Promise.all(candidates.map(path => deleteStorageFile(AVATARS_BUCKET, path)));
+
+  return { error: null };
 }
 
 /**

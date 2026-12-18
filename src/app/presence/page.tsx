@@ -37,6 +37,8 @@ import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { cn } from '@/lib/utils';
 
+const PRESENCE_COORDS_STORAGE_KEY = 'handbook-presence-coords';
+
 const WAQT_LABEL_KEYS: Record<WaqtId, 'presence.fajr' | 'presence.dhuhr' | 'presence.asr' | 'presence.maghrib' | 'presence.isha'> = {
   fajr: 'presence.fajr',
   dhuhr: 'presence.dhuhr',
@@ -66,6 +68,32 @@ export default function PresencePage() {
   const [geoCoords, setGeoCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [usingBangladeshFallback, setUsingBangladeshFallback] = useState<boolean>(false);
   const [locating, setLocating] = useState<boolean>(false);
+
+  // Hydrate last known coordinates from localStorage so Presence works accurately offline
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const rawCoords = window.localStorage.getItem(PRESENCE_COORDS_STORAGE_KEY);
+      if (rawCoords) {
+        const parsed = JSON.parse(rawCoords) as {
+          lat?: number;
+          lng?: number;
+          isFallback?: boolean;
+        };
+        if (
+          typeof parsed.lat === 'number' &&
+          Number.isFinite(parsed.lat) &&
+          typeof parsed.lng === 'number' &&
+          Number.isFinite(parsed.lng)
+        ) {
+          setGeoCoords({ lat: parsed.lat, lng: parsed.lng });
+          setUsingBangladeshFallback(Boolean(parsed.isFallback));
+        }
+      }
+    } catch {
+      // Ignore invalid cached coords
+    }
+  }, []);
 
   // Sync preferences from user profile first, falling back to localStorage, and defaulting silently to Asia/Dhaka + Hanafi
   useEffect(() => {
@@ -187,27 +215,51 @@ export default function PresencePage() {
     setLocating(true);
     navigator.geolocation.getCurrentPosition(
       pos => {
-        setGeoCoords({
+        const nextCoords = {
           lat: Number(pos.coords.latitude.toFixed(4)),
           lng: Number(pos.coords.longitude.toFixed(4)),
-        });
+        };
+        setGeoCoords(nextCoords);
         setUsingBangladeshFallback(false);
+        try {
+          window.localStorage.setItem(
+            PRESENCE_COORDS_STORAGE_KEY,
+            JSON.stringify({ ...nextCoords, isFallback: false }),
+          );
+        } catch {
+          // Ignore storage quota errors
+        }
         setLocating(false);
         addToast('success', 'Location updated', 'Prayer times and Qibla bearing calibrated to GPS.');
       },
       () => {
         setLocating(false);
-        setGeoCoords(null);
-        setUsingBangladeshFallback(true);
-        addToast(
-          'info',
-          'Using Bangladesh fallback',
-          'Location permission denied or timed out — calibrated to Bangladesh (23.8103° N, 90.4125° E).',
-        );
+        if (!geoCoords) {
+          setUsingBangladeshFallback(true);
+          try {
+            window.localStorage.setItem(
+              PRESENCE_COORDS_STORAGE_KEY,
+              JSON.stringify({ ...BANGLADESH_COORDS, isFallback: true }),
+            );
+          } catch {
+            // Ignore storage quota errors
+          }
+          addToast(
+            'info',
+            'Using Bangladesh fallback',
+            'Location permission denied or timed out — calibrated to Bangladesh (23.8103° N, 90.4125° E).',
+          );
+        } else {
+          addToast(
+            'info',
+            'Using last known coordinates',
+            `Kept saved coordinates (${geoCoords.lat}°, ${geoCoords.lng}°).`,
+          );
+        }
       },
       { enableHighAccuracy: true, timeout: 7000 },
     );
-  }, [addToast]);
+  }, [addToast, geoCoords]);
 
   return (
     <PageShell>

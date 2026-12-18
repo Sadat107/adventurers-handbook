@@ -16,13 +16,20 @@ import { useLanguage } from '@/context/LanguageContext';
 import { updateProfile } from '@/lib/db/auth';
 import { getSupabaseClient, isMockMode } from '@/lib/db/client';
 import { useAuth } from '@/lib/hooks/useAuth';
+import { isBrowserOnline, readCachedProfile } from '@/lib/network';
+import {
+  clearPendingThemeSync,
+  isValidThemeValue,
+  LEGACY_THEME_STORAGE_KEY,
+  patchCachedProfileTheme,
+  readPendingThemeSync,
+  readStoredTheme,
+  resolveEffectiveThemeForUser,
+  THEME_STORAGE_KEY,
+  writePendingThemeSync,
+  writeStoredTheme,
+} from '@/lib/themeStorage';
 import { useToastContext } from '@/components/ui/Toast';
-
-const THEME_STORAGE_KEY = 'adventurers-handbook-theme';
-
-function isValidThemeId(value: unknown): value is ThemeId {
-  return value === 'carbon-gray' || (typeof value === 'string' && themes.some(t => t.id === value));
-}
 
 interface ThemeContextValue {
   themeId: ThemeId;
@@ -91,11 +98,7 @@ function applyThemeToDOM(rawId: ThemeId | string) {
     root.classList.remove('dark');
   }
 
-  try {
-    window.localStorage.setItem(THEME_STORAGE_KEY, id);
-  } catch {
-    // Ignore storage errors
-  }
+  writeStoredTheme(id);
 }
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
@@ -105,11 +108,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const lastSyncedUserIdRef = useRef<string | null>(null);
 
   const [themeId, setThemeId] = useState<ThemeId>(() => {
-    if (typeof window !== 'undefined') {
-      const stored = window.localStorage.getItem(THEME_STORAGE_KEY);
-      if (isValidThemeId(stored)) return normalizeThemeId(stored);
-    }
-    return defaultTheme;
+    const stored = readStoredTheme();
+    return stored ?? defaultTheme;
   });
 
   const [fontFamily, setFontFamilyState] = useState<string>(() => {
@@ -206,30 +206,49 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     `;
   }, [fontFamily, fontSize, language]);
 
-  // Listen to custom login/profile theme sync events
+  // Listen to custom login/profile theme sync events and cross-tab storage updates
   useEffect(() => {
     const handleThemeSync = (event: Event) => {
       const customEvent = event as CustomEvent<ThemeId | string>;
-      if (isValidThemeId(customEvent.detail)) {
+      if (isValidThemeValue(customEvent.detail)) {
         const normalized = normalizeThemeId(customEvent.detail);
         setThemeId(normalized);
         applyThemeToDOM(normalized);
       }
     };
 
+    const handleStorage = (event: StorageEvent) => {
+      if (
+        (event.key === THEME_STORAGE_KEY || event.key === LEGACY_THEME_STORAGE_KEY) &&
+        isValidThemeValue(event.newValue)
+      ) {
+        const normalized = normalizeThemeId(event.newValue);
+        setThemeId(normalized);
+        applyThemeToDOM(normalized);
+      }
+    };
+
     window.addEventListener('handbook-theme-sync', handleThemeSync);
-    return () => window.removeEventListener('handbook-theme-sync', handleThemeSync);
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener('handbook-theme-sync', handleThemeSync);
+      window.removeEventListener('storage', handleStorage);
+    };
   }, []);
 
-  // Sync theme when a user signs in or switches accounts
+  // Sync theme when a user signs in or switches accounts (never override pending offline theme changes)
   useEffect(() => {
     const currentUserId = user?.id ?? null;
     if (currentUserId && currentUserId !== lastSyncedUserIdRef.current) {
       lastSyncedUserIdRef.current = currentUserId;
-      if (isValidThemeId(user?.theme)) {
-        const normalized = normalizeThemeId(user?.theme);
-        setThemeId(normalized);
-        applyThemeToDOM(normalized);
+      const pending = readPendingThemeSync(currentUserId);
+      if (pending) {
+        setThemeId(pending.theme);
+        applyThemeToDOM(pending.theme);
+      } else if (isValidThemeValue(user?.theme)) {
+        const effective = resolveEffectiveThemeForUser(user?.theme, currentUserId);
+        setThemeId(effective);
+        applyThemeToDOM(effective);
       }
     } else if (!currentUserId) {
       lastSyncedUserIdRef.current = null;
@@ -239,10 +258,13 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const setTheme = useCallback(
     async (rawId: ThemeId) => {
       const id = normalizeThemeId(rawId);
+
+      // 1. Apply immediately to React state, DOM, and canonical localStorage key (`ah_theme_v1`)
       setThemeId(id);
       applyThemeToDOM(id);
 
-      let activeUserId = user?.id;
+      // 2. Resolve active user synchronously (never block on network when offline)
+      let activeUserId = user?.id ?? readCachedProfile()?.id;
 
       if (!activeUserId && typeof window !== 'undefined') {
         if (isMockMode) {
@@ -255,20 +277,72 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
           } catch {
             // Ignore malformed mock-session
           }
-        } else {
-          const client = getSupabaseClient();
-          if (client) {
-            const { data } = await client.auth.getSession();
-            activeUserId = data.session?.user?.id;
+        } else if (isBrowserOnline()) {
+          try {
+            const client = getSupabaseClient();
+            if (client) {
+              const { data } = await client.auth.getSession();
+              activeUserId = data.session?.user?.id;
+            }
+          } catch {
+            // Ignore session lookup errors
           }
         }
       }
 
+      // 3. Synchronously patch `ah_cached_profile_v1` (and `mock-session`) so navigation/reload never reverts
+      patchCachedProfileTheme(id, activeUserId);
+
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('handbook-theme-sync', { detail: id }));
+      }
+
       if (activeUserId) {
-        await updateProfile(activeUserId, { theme: id });
-        if (isMockMode && typeof window !== 'undefined') {
-          window.dispatchEvent(new Event('handbook-auth-sync'));
+        if (isMockMode) {
+          await updateProfile(activeUserId, { theme: id });
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new Event('handbook-auth-sync'));
+          }
+          addToast('success', 'Theme saved', `Switched to ${getTheme(id).name}`);
+          return;
         }
+
+        // Record pending sync marker synchronously before async DB call
+        const pendingMarker = writePendingThemeSync(activeUserId, id);
+
+        if (!isBrowserOnline()) {
+          addToast(
+            'success',
+            'Theme saved locally',
+            `Switched to ${getTheme(id).name} — will sync when back online.`,
+          );
+          return;
+        }
+
+        try {
+          const { error } = await updateProfile(activeUserId, { theme: id });
+          if (!error) {
+            const latest = readPendingThemeSync(activeUserId);
+            if (!latest || latest.updatedAt === pendingMarker.updatedAt) {
+              clearPendingThemeSync(activeUserId);
+            }
+            addToast('success', 'Theme saved', `Switched to ${getTheme(id).name}`);
+          } else {
+            // Never revert local theme; keep pending sync marker for automatic retry
+            addToast(
+              'success',
+              'Theme saved locally',
+              `Switched to ${getTheme(id).name} — will sync when connection improves.`,
+            );
+          }
+        } catch {
+          addToast(
+            'success',
+            'Theme saved locally',
+            `Switched to ${getTheme(id).name} — will sync when connection improves.`,
+          );
+        }
+        return;
       }
 
       addToast('success', 'Theme saved', `Switched to ${getTheme(id).name}`);

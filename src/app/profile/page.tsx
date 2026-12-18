@@ -30,6 +30,13 @@ import {
 import { mockProfile } from '@/lib/db/mock/mockData';
 import { useAuth } from '@/lib/hooks/useAuth';
 import { useLanguage } from '@/context/LanguageContext';
+import { useNetworkStatus } from '@/lib/network';
+import {
+  deleteOfflinePrivateNote,
+  OFFLINE_NOTES_SYNCED_EVENT,
+  offlineNoteToPost,
+  readOfflinePrivateNotes,
+} from '@/lib/offlineNotes';
 import { useToastContext } from '@/components/ui/Toast';
 import { PageShell } from '@/components/layout/PageShell';
 import { OnTheClock } from '@/components/profile/OnTheClock';
@@ -46,6 +53,29 @@ import { cn, formatDate, formatGenderLabel } from '@/lib/utils';
 
 type PinVisibilityFilter = 'all' | 'public' | 'preferable' | 'private';
 
+const CACHED_USER_POSTS_PREFIX = 'ah_cached_user_posts_';
+
+function readCachedUserPosts(userId: string): Post[] {
+  if (typeof window === 'undefined' || !userId) return [];
+  try {
+    const raw = window.localStorage.getItem(`${CACHED_USER_POSTS_PREFIX}${userId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as Post[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeCachedUserPosts(userId: string, posts: Post[]): void {
+  if (typeof window === 'undefined' || !userId) return;
+  try {
+    window.localStorage.setItem(`${CACHED_USER_POSTS_PREFIX}${userId}`, JSON.stringify(posts));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 function getPostVisibility(post: Post): PostVisibility {
   return post.visibility ?? (post.is_public && !post.is_private ? 'public' : 'private');
 }
@@ -53,6 +83,7 @@ function getPostVisibility(post: Post): PostVisibility {
 export default function ProfilePage() {
   const router = useRouter();
   const { user, loading, logout, isMockMode } = useAuth();
+  const { isOffline } = useNetworkStatus();
   const { t } = useLanguage();
   const { addToast } = useToastContext();
 
@@ -72,26 +103,56 @@ export default function ProfilePage() {
       setLoadingPins(false);
       return;
     }
+
+    const pendingOfflinePosts = readOfflinePrivateNotes(effectiveUserId).map(n =>
+      offlineNoteToPost(n, user),
+    );
+
+    const mergeAndSort = (remote: Post[]) =>
+      [...pendingOfflinePosts, ...remote].sort(
+        (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
+      );
+
+    if (isOffline && !isMockMode) {
+      const cached = readCachedUserPosts(effectiveUserId);
+      setMyPins(mergeAndSort(cached));
+      setLoadingPins(false);
+      return;
+    }
+
     setLoadingPins(true);
     try {
       const [mine, bookmarks] = await Promise.all([
         getUserPosts(effectiveUserId),
         getUserBookmarks(effectiveUserId),
       ]);
-      setMyPins(mine);
+      writeCachedUserPosts(effectiveUserId, mine);
+      setMyPins(mergeAndSort(mine));
       setBookmarkedIds(bookmarks);
     } catch {
-      addToast('error', 'Failed to load pins', 'Could not load your personal pins.');
+      const cached = readCachedUserPosts(effectiveUserId);
+      setMyPins(mergeAndSort(cached));
+      if (!isOffline) {
+        addToast('error', 'Failed to load pins', 'Could not load your personal pins.');
+      }
     } finally {
       setLoadingPins(false);
     }
-  }, [effectiveUserId, addToast]);
+  }, [effectiveUserId, user, isOffline, isMockMode, addToast]);
 
   useEffect(() => {
     if (!loading) {
       loadMyPins();
     }
   }, [loading, loadMyPins]);
+
+  useEffect(() => {
+    const handleSynced = () => {
+      loadMyPins();
+    };
+    window.addEventListener(OFFLINE_NOTES_SYNCED_EVENT, handleSynced);
+    return () => window.removeEventListener(OFFLINE_NOTES_SYNCED_EVENT, handleSynced);
+  }, [loadMyPins]);
 
   const handleLogout = async () => {
     await logout();
@@ -100,7 +161,7 @@ export default function ProfilePage() {
   };
 
   const handleReact = async (postId: string, reactionType: ReactionType) => {
-    if (!effectiveUserId) return;
+    if (!effectiveUserId || postId.startsWith('offline-')) return;
     const prevPost = myPins.find(p => p.id === postId);
 
     setMyPins(list =>
@@ -117,7 +178,7 @@ export default function ProfilePage() {
   };
 
   const handleToggleBookmark = async (postId: string) => {
-    if (!effectiveUserId) return;
+    if (!effectiveUserId || postId.startsWith('offline-')) return;
     const currentlyBookmarked = bookmarkedIds.includes(postId);
     setBookmarkedIds(prev =>
       currentlyBookmarked ? prev.filter(id => id !== postId) : [...prev, postId],
@@ -132,12 +193,27 @@ export default function ProfilePage() {
   };
 
   const handleDeletePost = async (postId: string) => {
+    if (postId.startsWith('offline-') && effectiveUserId) {
+      deleteOfflinePrivateNote(effectiveUserId, postId);
+      setMyPins(prev => prev.filter(p => p.id !== postId));
+      addToast('info', 'Offline note removed', 'Your queued offline note has been deleted.');
+      return;
+    }
     const { error } = await deletePost(postId);
     if (error) {
       addToast('error', 'Delete failed', error.message);
       return;
     }
-    setMyPins(prev => prev.filter(p => p.id !== postId));
+    setMyPins(prev => {
+      const next = prev.filter(p => p.id !== postId);
+      if (effectiveUserId) {
+        writeCachedUserPosts(
+          effectiveUserId,
+          next.filter(p => !p.is_offline_pending),
+        );
+      }
+      return next;
+    });
     addToast('info', 'Pin deleted', 'Your pin has been removed.');
   };
 

@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   Bookmark,
+  Compass,
   Globe,
   Image as ImageIcon,
   Layers,
@@ -13,7 +14,9 @@ import {
   Plus,
   Search,
   StickyNote,
+  User,
   Users,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { Post, PostType, ReactionType } from '@/types';
@@ -29,6 +32,13 @@ import {
 } from '@/lib/db/posts';
 import { useAuth } from '@/lib/hooks/useAuth';
 import { useLanguage } from '@/context/LanguageContext';
+import { isBrowserOnline, useNetworkStatus } from '@/lib/network';
+import {
+  deleteOfflinePrivateNote,
+  OFFLINE_NOTES_SYNCED_EVENT,
+  offlineNoteToPost,
+  readOfflinePrivateNotes,
+} from '@/lib/offlineNotes';
 import { mockProfile } from '@/lib/db/mock/mockData';
 import { useToastContext } from '@/components/ui/Toast';
 import { PageShell } from '@/components/layout/PageShell';
@@ -51,6 +61,7 @@ function BoardContent() {
     tabParam === 'saved' ? 'saved' : tabParam === 'shared' ? 'shared' : 'community';
 
   const { user, loading: authLoading, isMockMode } = useAuth();
+  const { isOffline } = useNetworkStatus();
   const { t } = useLanguage();
   const effectiveUserId = user?.id ?? (isMockMode ? mockProfile.id : undefined);
   const { addToast } = useToastContext();
@@ -62,6 +73,7 @@ function BoardContent() {
 
   const [publicPosts, setPublicPosts] = useState<Post[]>([]);
   const [sharedPosts, setSharedPosts] = useState<Post[]>([]);
+  const [offlineNotes, setOfflineNotes] = useState<Post[]>([]);
   const [bookmarkedIds, setBookmarkedIds] = useState<string[]>([]);
   const [loadingPosts, setLoadingPosts] = useState(true);
 
@@ -87,6 +99,18 @@ function BoardContent() {
   }, []);
 
   const loadBoardData = useCallback(async () => {
+    const pendingOffline = effectiveUserId
+      ? readOfflinePrivateNotes(effectiveUserId).map(n => offlineNoteToPost(n, user))
+      : [];
+    setOfflineNotes(pendingOffline);
+
+    if (isOffline && !isMockMode) {
+      setPublicPosts([]);
+      setSharedPosts([]);
+      setLoadingPosts(false);
+      return;
+    }
+
     setLoadingPosts(true);
     try {
       const [pub, shared, bookmarks] = await Promise.all([
@@ -99,17 +123,27 @@ function BoardContent() {
       setSharedPosts(shared);
       setBookmarkedIds(bookmarks);
     } catch {
-      addToast('error', 'Failed to load board', 'Could not fetch posts right now.');
+      if (isBrowserOnline()) {
+        addToast('error', 'Failed to load board', 'Could not fetch posts right now.');
+      }
     } finally {
       setLoadingPosts(false);
     }
-  }, [effectiveUserId, addToast]);
+  }, [effectiveUserId, user, isOffline, isMockMode, addToast]);
 
   useEffect(() => {
     if (!authLoading) {
       loadBoardData();
     }
   }, [authLoading, loadBoardData]);
+
+  useEffect(() => {
+    const handleSynced = () => {
+      loadBoardData();
+    };
+    window.addEventListener(OFFLINE_NOTES_SYNCED_EVENT, handleSynced);
+    return () => window.removeEventListener(OFFLINE_NOTES_SYNCED_EVENT, handleSynced);
+  }, [loadBoardData]);
 
   const handleReact = async (postId: string, reactionType: ReactionType) => {
     if (!effectiveUserId) {
@@ -166,6 +200,12 @@ function BoardContent() {
   };
 
   const handleDeletePost = async (postId: string) => {
+    if (postId.startsWith('offline-') && effectiveUserId) {
+      deleteOfflinePrivateNote(effectiveUserId, postId);
+      setOfflineNotes(prev => prev.filter(p => p.id !== postId));
+      addToast('info', 'Offline note removed', 'Your queued offline note has been deleted.');
+      return;
+    }
     const { error } = await deletePost(postId);
     if (error) {
       addToast('error', 'Delete failed', error.message);
@@ -201,6 +241,16 @@ function BoardContent() {
         [...items].sort(
           (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
         );
+      if (savedPost.is_offline_pending) {
+        setOfflineNotes(prev => {
+          const exists = prev.some(p => p.id === savedPost.id);
+          const next = exists
+            ? prev.map(p => (p.id === savedPost.id ? savedPost : p))
+            : [savedPost, ...prev];
+          return sortNewest(next);
+        });
+        return;
+      }
       const vis = savedPost.visibility ?? (savedPost.is_public ? 'public' : 'private');
       if (vis === 'public') {
         setPublicPosts(prev => {
@@ -462,6 +512,66 @@ function BoardContent() {
             {Array.from({ length: 8 }).map((_, idx) => (
               <CardSkeleton key={idx} />
             ))}
+          </div>
+        ) : isOffline && !isMockMode ? (
+          <div className="space-y-6">
+            <div className="rounded-2xl border border-border bg-surface px-6 py-10 text-center">
+              <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-500">
+                <WifiOff className="h-6 w-6" />
+              </div>
+              <h2 className="text-lg font-semibold text-text">
+                {activeTab === 'shared'
+                  ? 'You are offline — Shared feed unavailable'
+                  : activeTab === 'saved'
+                    ? 'You are offline — Saved cloud posts unavailable'
+                    : 'You are offline — Public Board requires a connection'}
+              </h2>
+              <p className="mx-auto mt-1.5 max-w-md text-sm text-text-muted">
+                Community pins will load automatically once you reconnect. Meanwhile, you can draft Private Notes offline, browse all Skills, or check your Profile checklist and timers.
+              </p>
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                {effectiveUserId && (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={openCreateModal}
+                    leftIcon={<Plus className="h-4 w-4" />}
+                  >
+                    Write Offline Note
+                  </Button>
+                )}
+                <Link href="/profile#my-pins">
+                  <Button variant="outline" size="sm" leftIcon={<User className="h-4 w-4" />}>
+                    Go to Profile
+                  </Button>
+                </Link>
+                <Link href="/skills">
+                  <Button variant="outline" size="sm" leftIcon={<Compass className="h-4 w-4" />}>
+                    Browse Skills
+                  </Button>
+                </Link>
+              </div>
+            </div>
+
+            {offlineNotes.length > 0 && (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-text">
+                    Pending Offline Private Notes ({offlineNotes.length})
+                  </h3>
+                  <span className="text-xs text-text-muted">
+                    Syncs automatically when online
+                  </span>
+                </div>
+                <MasonryGrid
+                  posts={offlineNotes}
+                  currentUserId={effectiveUserId}
+                  bookmarkedIds={bookmarkedIds}
+                  onEdit={openEditModal}
+                  onDelete={handleDeletePost}
+                />
+              </div>
+            )}
           </div>
         ) : requiresSignInForTab ? (
           <div className="rounded-2xl border border-border bg-surface px-6 py-12 text-center">

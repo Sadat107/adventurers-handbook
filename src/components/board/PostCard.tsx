@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { motion } from 'framer-motion';
 import {
   Bookmark,
+  CloudOff,
   ExternalLink,
   Globe,
   Image as ImageIcon,
@@ -148,36 +149,47 @@ export function PostCard({
             )}
           </div>
 
-          <span
-            title={
-              visibility === 'public'
-                ? 'Public post'
-                : visibility === 'preferable'
-                  ? 'Preferable — shared with selected users'
-                  : 'Private post'
-            }
-            className={cn(
-              'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium',
-              visibility === 'public'
-                ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                : visibility === 'preferable'
-                  ? 'bg-accent/15 text-accent'
-                  : 'bg-amber-500/10 text-amber-600 dark:text-amber-400',
+          <div className="flex flex-wrap items-center gap-1.5">
+            {post.is_offline_pending && (
+              <span
+                title="Stored locally — uploads automatically when back online"
+                className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400"
+              >
+                <CloudOff className="h-3 w-3 shrink-0" />
+                Saved offline • Will sync
+              </span>
             )}
-          >
-            {visibility === 'public' ? (
-              <Globe className="h-3 w-3" />
-            ) : visibility === 'preferable' ? (
-              <Users className="h-3 w-3" />
-            ) : (
-              <Lock className="h-3 w-3" />
-            )}
-            {visibility === 'public'
-              ? 'Public'
-              : visibility === 'preferable'
-                ? 'Preferable'
-                : 'Private'}
-          </span>
+            <span
+              title={
+                visibility === 'public'
+                  ? 'Public post'
+                  : visibility === 'preferable'
+                    ? 'Preferable — shared with selected users'
+                    : 'Private post'
+              }
+              className={cn(
+                'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium',
+                visibility === 'public'
+                  ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                  : visibility === 'preferable'
+                    ? 'bg-accent/15 text-accent'
+                    : 'bg-amber-500/10 text-amber-600 dark:text-amber-400',
+              )}
+            >
+              {visibility === 'public' ? (
+                <Globe className="h-3 w-3" />
+              ) : visibility === 'preferable' ? (
+                <Users className="h-3 w-3" />
+              ) : (
+                <Lock className="h-3 w-3" />
+              )}
+              {visibility === 'public'
+                ? 'Public'
+                : visibility === 'preferable'
+                  ? 'Preferable'
+                  : 'Private'}
+            </span>
+          </div>
         </div>
 
         {/* Title */}
@@ -248,35 +260,39 @@ export function PostCard({
           )}
 
           <div className="shrink-0 flex items-center gap-1.5">
-            {isOwner ? (
-              <CompactPostReactionControl
-                summary={reactionSummary}
-                onReact={reactionType => onReact?.(post.id, reactionType)}
-                onTrayOpenChange={setReactionTrayOpen}
-              />
-            ) : (
-              <CompactInlineReactionBar
-                summary={reactionSummary}
-                onReact={reactionType => onReact?.(post.id, reactionType)}
-              />
-            )}
+            {!post.is_offline_pending && (
+              <>
+                {isOwner ? (
+                  <CompactPostReactionControl
+                    summary={reactionSummary}
+                    onReact={reactionType => onReact?.(post.id, reactionType)}
+                    onTrayOpenChange={setReactionTrayOpen}
+                  />
+                ) : (
+                  <CompactInlineReactionBar
+                    summary={reactionSummary}
+                    onReact={reactionType => onReact?.(post.id, reactionType)}
+                  />
+                )}
 
-            <button
-              type="button"
-              onClick={e => {
-                e.stopPropagation();
-                onToggleBookmark?.(post.id);
-              }}
-              aria-label={isBookmarked ? 'Remove bookmark' : 'Bookmark post'}
-              className={cn(
-                'rounded-lg p-1.5 transition-colors',
-                isBookmarked
-                  ? 'bg-primary/15 text-primary'
-                  : 'text-text-muted hover:bg-border/40 hover:text-text',
-              )}
-            >
-              <Bookmark className={cn('h-3.5 w-3.5', isBookmarked && 'fill-current')} />
-            </button>
+                <button
+                  type="button"
+                  onClick={e => {
+                    e.stopPropagation();
+                    onToggleBookmark?.(post.id);
+                  }}
+                  aria-label={isBookmarked ? 'Remove bookmark' : 'Bookmark post'}
+                  className={cn(
+                    'rounded-lg p-1.5 transition-colors',
+                    isBookmarked
+                      ? 'bg-primary/15 text-primary'
+                      : 'text-text-muted hover:bg-border/40 hover:text-text',
+                  )}
+                >
+                  <Bookmark className={cn('h-3.5 w-3.5', isBookmarked && 'fill-current')} />
+                </button>
+              </>
+            )}
 
             {isOwner && (
               <>

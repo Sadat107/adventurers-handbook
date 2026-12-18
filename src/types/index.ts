@@ -135,8 +135,8 @@ export interface Post {
   type: PostType;
   title: string;
   content?: string;
-  image_url?: string;
-  external_link?: string;
+  image_url?: string | null;
+  external_link?: string | null;
   skill_tag?: SkillSlug | string;
   tags: string[];
   visibility?: PostVisibility;
@@ -145,6 +145,8 @@ export interface Post {
   shared_with_user_ids?: string[];
   likes_count?: number;
   reaction_summary?: PostReactionSummary;
+  is_offline_pending?: boolean;
+  offline_sync_status?: 'pending' | 'syncing' | 'failed';
   created_at: string;
   updated_at: string;
   profiles?: {

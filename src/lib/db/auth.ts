@@ -1,8 +1,26 @@
 import { getSupabaseClient, isMockMode } from './client';
-import { getSignedAvatarUrl, removeProfileAvatar } from './storage';
+import {
+  deleteStorageFile,
+  getSignedAvatarUrl,
+  POST_IMAGES_BUCKET,
+  removeProfileAvatar,
+} from './storage';
 import { mockProfile } from './mock/mockData';
 import { normalizeThemeId } from '@/config/themes';
 import { normalizeGender } from '@/lib/utils';
+import {
+  clearCachedProfile,
+  isBrowserOnline,
+  readCachedProfile,
+  writeCachedProfile,
+} from '@/lib/network';
+import {
+  clearPendingThemeSync,
+  patchCachedProfileTheme,
+  resolveEffectiveThemeForUser,
+  syncPendingThemeToSupabase,
+  writeStoredTheme,
+} from '@/lib/themeStorage';
 import { AvatarVisibility, Gender, ThemeId, UserProfile } from '@/types';
 
 const MOCK_ACCOUNTS_KEY = 'handbook-mock-accounts';
@@ -89,7 +107,8 @@ export async function signUp(
     saveMockAccounts([...accounts, { email: normalizedEmail, password, profile: newProfile }]);
     if (typeof window !== 'undefined') {
       window.localStorage.setItem(MOCK_SESSION_KEY, JSON.stringify(newProfile));
-      window.localStorage.setItem('adventurers-handbook-theme', theme);
+      writeStoredTheme(newProfile.theme);
+      clearPendingThemeSync();
     }
     return { user: newProfile, error: null };
   }
@@ -115,7 +134,8 @@ export async function signIn(email: string, password: string) {
       const hydrated = await attachOwnSignedAvatar(matched.profile);
       if (typeof window !== 'undefined') {
         window.localStorage.setItem(MOCK_SESSION_KEY, JSON.stringify(hydrated));
-        window.localStorage.setItem('adventurers-handbook-theme', hydrated.theme);
+        writeStoredTheme(hydrated.theme);
+        clearPendingThemeSync();
       }
       return { session: { user: hydrated }, error: null };
     }
@@ -144,6 +164,8 @@ export async function signIn(email: string, password: string) {
 }
 
 export async function signOut() {
+  clearCachedProfile();
+  clearPendingThemeSync();
   if (isMockMode) {
     if (typeof window !== 'undefined') {
       window.localStorage.removeItem(MOCK_SESSION_KEY);
@@ -170,9 +192,31 @@ export async function getProfile(userId: string): Promise<UserProfile | null> {
     }
     return attachOwnSignedAvatar(mockProfile);
   }
+  if (!isBrowserOnline()) {
+    const cached = readCachedProfile();
+    if (!cached || cached.id !== userId) return null;
+    const effectiveTheme = resolveEffectiveThemeForUser(cached.theme, userId);
+    return { ...cached, theme: effectiveTheme };
+  }
+
+  // Push any pending offline theme choice BEFORE reading remote profile state
+  await syncPendingThemeToSupabase(userId);
+
   const client = getSupabaseClient()!;
-  const { data } = await client.from('profiles').select('*').eq('id', userId).single();
-  return data ? attachOwnSignedAvatar(data as UserProfile) : null;
+  const { data, error } = await client.from('profiles').select('*').eq('id', userId).single();
+  if (error || !data) {
+    const cached = readCachedProfile();
+    if (!cached || cached.id !== userId) return null;
+    const effectiveTheme = resolveEffectiveThemeForUser(cached.theme, userId);
+    return { ...cached, theme: effectiveTheme };
+  }
+  const hydrated = await attachOwnSignedAvatar(data as UserProfile);
+  const safeProfile: UserProfile = {
+    ...hydrated,
+    theme: resolveEffectiveThemeForUser(hydrated.theme, userId),
+  };
+  writeCachedProfile(safeProfile);
+  return safeProfile;
 }
 
 export async function updateProfile(
@@ -211,6 +255,10 @@ export async function updateProfile(
     .from('profiles')
     .update({ ...dbUpdates, updated_at: new Date().toISOString() })
     .eq('id', userId);
+  if (!error && dbUpdates.theme) {
+    patchCachedProfileTheme(dbUpdates.theme, userId);
+    writeStoredTheme(dbUpdates.theme);
+  }
   return { error: error ? new Error(error.message) : null };
 }
 
@@ -218,6 +266,9 @@ function clearUserLocalStorage(userId: string) {
   if (typeof window === 'undefined') return;
   const perUserKeys = [
     `handbook-profile-checklist-${userId}`,
+    `ah_checklist_cache_${userId}`,
+    `ah_offline_private_notes_${userId}`,
+    `ah_cached_user_posts_${userId}`,
     `handbook-cycle-data-${userId}`,
     `handbook-workout-checklist-${userId}`,
     `handbook-culinary-favorites-${userId}`,
@@ -284,12 +335,23 @@ export async function deleteAccount(userId: string): Promise<{ error: Error | nu
 
   const client = getSupabaseClient()!;
   try {
+    const { data: userPosts } = await client
+      .from('posts')
+      .select('image_url')
+      .eq('user_id', userId);
+    const postImageUrls = ((userPosts ?? []) as { image_url?: string | null }[])
+      .map(p => p.image_url)
+      .filter((u): u is string => Boolean(u));
+
     await client.from('avatar_shares').delete().eq('owner_id', userId);
     await client.from('post_shares').delete().eq('owner_id', userId);
     await client.from('post_bookmarks').delete().eq('user_id', userId);
     await client.from('post_likes').delete().eq('user_id', userId);
     await client.from('skill_progress').delete().eq('user_id', userId);
-    await client.from('posts').delete().eq('user_id', userId);
+    const { error: postsErr } = await client.from('posts').delete().eq('user_id', userId);
+    if (!postsErr && postImageUrls.length > 0) {
+      await Promise.all(postImageUrls.map(url => deleteStorageFile(POST_IMAGES_BUCKET, url)));
+    }
     const { error: profileErr } = await client.from('profiles').delete().eq('id', userId);
     await client.rpc('delete_own_account').then(() => {}, () => {});
     await client.auth.signOut();

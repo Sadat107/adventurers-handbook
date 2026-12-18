@@ -332,20 +332,28 @@ export function PostModal({
         {/* Footer Actions */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
           <div className="flex flex-wrap items-center gap-2.5">
-            <ModalReactionBar
-              summary={getPostReactionSummary(post)}
-              onReact={reactionType => onReact?.(post.id, reactionType)}
-            />
+            {post.is_offline_pending ? (
+              <Badge variant="warning" size="sm">
+                Saved offline • Will sync automatically when online
+              </Badge>
+            ) : (
+              <>
+                <ModalReactionBar
+                  summary={getPostReactionSummary(post)}
+                  onReact={reactionType => onReact?.(post.id, reactionType)}
+                />
 
-            <Button
-              type="button"
-              variant={isBookmarked ? 'primary' : 'outline'}
-              size="sm"
-              onClick={() => onToggleBookmark?.(post.id)}
-              leftIcon={<Bookmark className={cn('h-4 w-4', isBookmarked && 'fill-current')} />}
-            >
-              {isBookmarked ? 'Saved' : 'Bookmark'}
-            </Button>
+                <Button
+                  type="button"
+                  variant={isBookmarked ? 'primary' : 'outline'}
+                  size="sm"
+                  onClick={() => onToggleBookmark?.(post.id)}
+                  leftIcon={<Bookmark className={cn('h-4 w-4', isBookmarked && 'fill-current')} />}
+                >
+                  {isBookmarked ? 'Saved' : 'Bookmark'}
+                </Button>
+              </>
+            )}
           </div>
 
           {isOwner && (

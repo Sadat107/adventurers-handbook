@@ -4,16 +4,19 @@ import { ThemeId } from '@/types';
 import { DARK_THEMES, defaultTheme, getTheme, normalizeThemeId } from '@/config/themes';
 import { updateProfile } from '@/lib/db/auth';
 import { isMockMode } from '@/lib/db/client';
-
-const THEME_STORAGE_KEY = 'adventurers-handbook-theme';
+import { isBrowserOnline } from '@/lib/network';
+import {
+  clearPendingThemeSync,
+  patchCachedProfileTheme,
+  readStoredTheme,
+  writePendingThemeSync,
+  writeStoredTheme,
+} from '@/lib/themeStorage';
 
 export function useTheme(userId?: string, initialTheme?: ThemeId) {
   const [themeId, setThemeId] = useState<ThemeId>(() => {
-    if (typeof window !== 'undefined') {
-      const stored = localStorage.getItem(THEME_STORAGE_KEY);
-      return stored ? normalizeThemeId(stored) : normalizeThemeId(initialTheme ?? defaultTheme);
-    }
-    return normalizeThemeId(initialTheme ?? defaultTheme);
+    const stored = readStoredTheme();
+    return stored ?? normalizeThemeId(initialTheme ?? defaultTheme);
   });
 
   const applyTheme = useCallback((rawId: ThemeId) => {
@@ -38,7 +41,7 @@ export function useTheme(userId?: string, initialTheme?: ThemeId) {
     } else {
       root.classList.remove('dark');
     }
-    localStorage.setItem(THEME_STORAGE_KEY, id);
+    writeStoredTheme(id);
   }, []);
 
   useEffect(() => {
@@ -46,17 +49,19 @@ export function useTheme(userId?: string, initialTheme?: ThemeId) {
   }, [themeId, applyTheme]);
 
   const setTheme = useCallback(
-    async (id: ThemeId, showToast?: (msg: string) => void) => {
+    async (rawId: ThemeId, showToast?: (msg: string) => void) => {
+      const id = normalizeThemeId(rawId);
       setThemeId(id);
       applyTheme(id);
+      patchCachedProfileTheme(id, userId);
+
       if (userId && !isMockMode) {
-        await updateProfile(userId, { theme: id });
-      }
-      if (isMockMode && typeof window !== 'undefined') {
-        const session = localStorage.getItem('mock-session');
-        if (session) {
-          const parsed = JSON.parse(session);
-          localStorage.setItem('mock-session', JSON.stringify({ ...parsed, theme: id }));
+        writePendingThemeSync(userId, id);
+        if (isBrowserOnline()) {
+          const { error } = await updateProfile(userId, { theme: id });
+          if (!error) {
+            clearPendingThemeSync(userId);
+          }
         }
       }
       showToast?.('Theme saved ✨');

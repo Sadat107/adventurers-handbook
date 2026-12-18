@@ -16,6 +16,7 @@ import {
   Tag,
   Upload,
   Users,
+  WifiOff,
   X,
   Bold,
   LogIn,
@@ -24,9 +25,15 @@ import { Post, PostType, PostVisibility, ShareRecipient } from '@/types';
 import { skills } from '@/config/skills';
 import { createPost, updatePost } from '@/lib/db/posts';
 import { getPostShareRecipients } from '@/lib/db/privacy';
-import { uploadPostImage } from '@/lib/db/storage';
+import { deleteStorageFile, POST_IMAGES_BUCKET, uploadPostImage } from '@/lib/db/storage';
 import { mockProfile } from '@/lib/db/mock/mockData';
 import { useAuth } from '@/lib/hooks/useAuth';
+import { useNetworkStatus } from '@/lib/network';
+import {
+  addOfflinePrivateNote,
+  offlineNoteToPost,
+  updateOfflinePrivateNote,
+} from '@/lib/offlineNotes';
 import { useToastContext } from '@/components/ui/Toast';
 import { RecipientPicker } from '@/components/board/RecipientPicker';
 import { Button } from '@/components/ui/Button';
@@ -75,11 +82,16 @@ export function PostCreator({
   onCancel,
 }: PostCreatorProps) {
   const isEditing = Boolean(initialPost);
+  const isEditingOfflineNote = Boolean(initialPost?.is_offline_pending);
   const { user, isMockMode } = useAuth();
+  const { isOffline } = useNetworkStatus();
+  const isOfflineLocked = isOffline && !isMockMode;
   const effectiveUser = user ?? (isMockMode ? mockProfile : null);
   const { addToast } = useToastContext();
 
-  const [type, setType] = useState<PostType>(initialPost?.type ?? defaultType);
+  const [type, setType] = useState<PostType>(
+    isOfflineLocked || isEditingOfflineNote ? 'note' : (initialPost?.type ?? defaultType),
+  );
   const [title, setTitle] = useState(initialPost?.title ?? '');
   const [content, setContent] = useState(initialPost?.content ?? '');
   const [imageUrl, setImageUrl] = useState(initialPost?.image_url ?? '');
@@ -88,13 +100,22 @@ export function PostCreator({
   const [tags, setTags] = useState<string[]>(initialPost?.tags ?? []);
   const [tagInput, setTagInput] = useState('');
   const [visibility, setVisibility] = useState<PostVisibility>(
-    initialPost?.visibility ?? (initialPost?.is_public === false ? 'private' : 'public'),
+    isOfflineLocked || isEditingOfflineNote
+      ? 'private'
+      : (initialPost?.visibility ?? (initialPost?.is_public === false ? 'private' : 'public')),
   );
   const [selectedRecipients, setSelectedRecipients] = useState<ShareRecipient[]>([]);
   const [loadingRecipients, setLoadingRecipients] = useState(false);
 
   const [uploadingImage, setUploadingImage] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (isOfflineLocked || isEditingOfflineNote) {
+      setType('note');
+      setVisibility('private');
+    }
+  }, [isOfflineLocked, isEditingOfflineNote]);
 
   useEffect(() => {
     if (!initialPost) return;
@@ -128,6 +149,19 @@ export function PostCreator({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const uploadedSessionUrlsRef = useRef<string[]>([]);
+
+  useEffect(() => {
+    return () => {
+      const orphans = uploadedSessionUrlsRef.current.filter(
+        u => u !== initialPost?.image_url,
+      );
+      uploadedSessionUrlsRef.current = [];
+      if (orphans.length > 0) {
+        void Promise.all(orphans.map(u => deleteStorageFile(POST_IMAGES_BUCKET, u)));
+      }
+    };
+  }, [initialPost?.image_url]);
 
   const showImageSection = type === 'pin' || type === 'hybrid';
   const showLinkSection = type === 'pin' || type === 'hybrid';
@@ -186,6 +220,9 @@ export function PostCreator({
       if (error || !url) {
         addToast('error', 'Image upload failed', error?.message || 'Could not upload image.');
         return;
+      }
+      if (!url.startsWith('data:') && !url.startsWith('blob:')) {
+        uploadedSessionUrlsRef.current.push(url);
       }
       setImageUrl(url);
       addToast(
@@ -254,12 +291,53 @@ export function PostCreator({
     try {
       let savedPost: Post | undefined;
 
-      if (isEditing && initialPost) {
+      if (isEditingOfflineNote && initialPost) {
+        const updatedOffline = updateOfflinePrivateNote(effectiveUser.id, initialPost.id, {
+          title: trimmedTitle,
+          content: trimmedContent,
+          tags: finalTags,
+          skill_category: skillTag || undefined,
+        });
+        if (!updatedOffline) {
+          addToast('error', 'Update failed', 'Could not locate offline note.');
+          return;
+        }
+        savedPost = offlineNoteToPost(updatedOffline, effectiveUser);
+        addToast('success', 'Offline note updated', `"${trimmedTitle}" will sync when back online.`);
+      } else if (isOfflineLocked) {
+        if (isEditing) {
+          addToast(
+            'warning',
+            'Offline mode',
+            'Reconnect to edit previously published posts. You can create new Private Notes offline.',
+          );
+          return;
+        }
+        const createdOffline = addOfflinePrivateNote(effectiveUser.id, {
+          title: trimmedTitle,
+          content: trimmedContent,
+          tags: finalTags,
+          skill_category: skillTag || undefined,
+        });
+        savedPost = offlineNoteToPost(createdOffline, effectiveUser);
+        addToast(
+          'success',
+          'Saved offline • Will sync',
+          `"${trimmedTitle}" will upload automatically when you reconnect.`,
+        );
+        setTitle('');
+        setContent('');
+        setImageUrl('');
+        setExternalLink('');
+        setTags([]);
+        setTagInput('');
+      } else if (isEditing && initialPost) {
+        const nextImageValue = showImageSection ? trimmedImage || null : null;
         const updates: Partial<Post> = {
           type,
           title: trimmedTitle,
           content: trimmedContent || undefined,
-          image_url: showImageSection ? trimmedImage || undefined : undefined,
+          image_url: nextImageValue,
           external_link: showLinkSection ? trimmedLink || undefined : undefined,
           skill_tag: skillTag || undefined,
           tags: finalTags,
@@ -271,9 +349,25 @@ export function PostCreator({
         const { updatedAt, error } = await updatePost(initialPost.id, updates, effectiveUser.id);
 
         if (error) {
+          // Clean up any newly uploaded orphan images from this failed edit attempt
+          const orphanUploads = uploadedSessionUrlsRef.current.filter(
+            u => u !== initialPost.image_url,
+          );
+          uploadedSessionUrlsRef.current = [];
+          await Promise.all(orphanUploads.map(u => deleteStorageFile(POST_IMAGES_BUCKET, u)));
           addToast('error', 'Update failed', error.message);
           return;
         }
+
+        // Remove any intermediate session uploads replaced before saving
+        const discardedUploads = uploadedSessionUrlsRef.current.filter(
+          u => u !== nextImageValue && u !== initialPost.image_url,
+        );
+        uploadedSessionUrlsRef.current = [];
+        if (discardedUploads.length > 0) {
+          await Promise.all(discardedUploads.map(u => deleteStorageFile(POST_IMAGES_BUCKET, u)));
+        }
+
         const timestamp = updatedAt ?? new Date().toISOString();
         savedPost = {
           ...initialPost,
@@ -283,12 +377,13 @@ export function PostCreator({
         };
         addToast('success', 'Post updated', `"${trimmedTitle}" has been saved.`);
       } else {
+        const nextImageValue = showImageSection ? trimmedImage || undefined : undefined;
         const { data, error } = await createPost({
           user_id: effectiveUser.id,
           type,
           title: trimmedTitle,
           content: trimmedContent || undefined,
-          image_url: showImageSection ? trimmedImage || undefined : undefined,
+          image_url: nextImageValue,
           external_link: showLinkSection ? trimmedLink || undefined : undefined,
           skill_tag: skillTag || undefined,
           tags: finalTags,
@@ -307,11 +402,29 @@ export function PostCreator({
           },
         });
 
-        if (error) {
-          addToast('error', 'Creation failed', error.message);
+        if (error || !data) {
+          // Roll back any newly uploaded orphan image(s) if post creation failed
+          const rollbackUrls = Array.from(
+            new Set(
+              [...uploadedSessionUrlsRef.current, nextImageValue].filter(
+                (u): u is string => Boolean(u),
+              ),
+            ),
+          );
+          uploadedSessionUrlsRef.current = [];
+          await Promise.all(rollbackUrls.map(u => deleteStorageFile(POST_IMAGES_BUCKET, u)));
+          addToast('error', 'Creation failed', error?.message || 'Could not publish post.');
           return;
         }
-        savedPost = data ?? undefined;
+
+        // Remove any discarded intermediate uploads if user re-uploaded before publishing
+        const discardedUploads = uploadedSessionUrlsRef.current.filter(u => u !== nextImageValue);
+        uploadedSessionUrlsRef.current = [];
+        if (discardedUploads.length > 0) {
+          await Promise.all(discardedUploads.map(u => deleteStorageFile(POST_IMAGES_BUCKET, u)));
+        }
+
+        savedPost = data;
         addToast('success', 'Published to Board', `"${trimmedTitle}" was added.`);
         setTitle('');
         setContent('');
@@ -347,6 +460,18 @@ export function PostCreator({
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5">
+      {(isOfflineLocked || isEditingOfflineNote) && (
+        <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-text">
+          <WifiOff className="h-4 w-4 shrink-0 text-amber-500 mt-0.5" />
+          <div>
+            <p className="font-semibold">Offline mode — Private Notes only</p>
+            <p className="mt-0.5 text-text-muted">
+              Your note is stored locally on this device and will sync automatically to your account as soon as you reconnect.
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Post Type Selector */}
       <div>
         <label className="mb-2 block text-xs font-semibold uppercase tracking-wider text-text-muted">
@@ -356,16 +481,19 @@ export function PostCreator({
           {POST_TYPES.map(item => {
             const Icon = item.icon;
             const active = type === item.id;
+            const disabled = (isOfflineLocked || isEditingOfflineNote) && item.id !== 'note';
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setType(item.id)}
+                disabled={disabled}
+                onClick={() => !disabled && setType(item.id)}
                 className={cn(
                   'flex items-start gap-3 rounded-xl border p-3 text-left transition-all',
                   active
                     ? 'border-primary bg-primary/10 ring-2 ring-primary/20'
                     : 'border-border bg-bg hover:border-primary/40',
+                  disabled && 'cursor-not-allowed opacity-45 hover:border-border',
                 )}
               >
                 <div
@@ -414,9 +542,14 @@ export function PostCreator({
       {showImageSection && (
         <div className="space-y-2.5 rounded-2xl border border-border bg-bg/60 p-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <label htmlFor="post-image-url" className="text-sm font-medium text-text">
-              Image {type === 'pin' ? '(Upload or URL)' : '(Optional Visual)'}
-            </label>
+            <div>
+              <label htmlFor="post-image-url" className="block text-sm font-medium text-text">
+                Image {type === 'pin' ? '(Upload or URL)' : '(Optional Visual)'}
+              </label>
+              <span className="text-[11px] font-normal text-text-muted">
+                Max 25 MB • Auto-optimized
+              </span>
+            </div>
             <div className="flex items-center gap-2">
               <input
                 ref={fileInputRef}
@@ -587,12 +720,14 @@ export function PostCreator({
           <div className="grid grid-cols-3 gap-2 w-full">
             <button
               type="button"
-              onClick={() => setVisibility('public')}
+              disabled={isOfflineLocked || isEditingOfflineNote}
+              onClick={() => !(isOfflineLocked || isEditingOfflineNote) && setVisibility('public')}
               className={cn(
                 'w-full min-w-0 flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 whitespace-nowrap text-xs sm:text-sm font-medium transition-colors',
                 visibility === 'public'
                   ? 'border-primary bg-primary/15 text-primary'
                   : 'border-border bg-bg text-text-muted hover:text-text',
+                (isOfflineLocked || isEditingOfflineNote) && 'cursor-not-allowed opacity-45',
               )}
             >
               <Globe className="h-4 w-4 shrink-0" />
@@ -600,12 +735,14 @@ export function PostCreator({
             </button>
             <button
               type="button"
-              onClick={() => setVisibility('preferable')}
+              disabled={isOfflineLocked || isEditingOfflineNote}
+              onClick={() => !(isOfflineLocked || isEditingOfflineNote) && setVisibility('preferable')}
               className={cn(
                 'w-full min-w-0 flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 whitespace-nowrap text-xs sm:text-sm font-medium transition-colors',
                 visibility === 'preferable'
                   ? 'border-accent bg-accent/15 text-accent'
                   : 'border-border bg-bg text-text-muted hover:text-text',
+                (isOfflineLocked || isEditingOfflineNote) && 'cursor-not-allowed opacity-45',
               )}
             >
               <Users className="h-4 w-4 shrink-0" />

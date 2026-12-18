@@ -14,8 +14,10 @@ import {
   PlusCircle,
   Settings,
   Sparkles,
+  WifiOff,
 } from 'lucide-react';
 import { useAuth } from '@/lib/hooks/useAuth';
+import { useNetworkStatus } from '@/lib/network';
 import { useLanguage } from '@/context/LanguageContext';
 import { useThemeContext } from '@/components/ui/ThemeProvider';
 import { useToastContext } from '@/components/ui/Toast';
@@ -29,6 +31,7 @@ export function Navbar() {
   const pathname = usePathname();
   const router = useRouter();
   const { user, loading, logout, isMockMode } = useAuth();
+  const { isOffline } = useNetworkStatus();
   const { t } = useLanguage();
   const { themeId, setTheme, themes } = useThemeContext();
   const { addToast } = useToastContext();
@@ -105,6 +108,17 @@ export function Navbar() {
               Demo Mode
             </Badge>
           )}
+          {isOffline && (
+            <Badge
+              variant="warning"
+              size="sm"
+              className="hidden sm:inline-flex shrink-0 whitespace-nowrap"
+              title="You are currently offline"
+            >
+              <WifiOff className="h-3 w-3" />
+              Offline
+            </Badge>
+          )}
         </div>
 
         {/* Center: Desktop Nav */}
@@ -137,6 +151,17 @@ export function Navbar() {
 
         {/* Right: Theme Switcher & Auth/Profile */}
         <div className="flex shrink-0 items-center gap-3 lg:gap-4">
+          {isOffline && (
+            <Badge
+              variant="warning"
+              size="sm"
+              className="sm:hidden shrink-0 whitespace-nowrap"
+              title="You are currently offline"
+            >
+              <WifiOff className="h-3 w-3" />
+              Offline
+            </Badge>
+          )}
           {isMockMode && (
             <Badge variant="accent" size="sm" className="sm:hidden shrink-0 whitespace-nowrap">
               Demo

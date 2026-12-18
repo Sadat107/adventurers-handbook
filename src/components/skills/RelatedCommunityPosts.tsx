@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ArrowRight, FileText, Image as ImageIcon, Layers, PlusCircle, Sparkles } from 'lucide-react';
+import { ArrowRight, FileText, Image as ImageIcon, Layers, PlusCircle, Sparkles, WifiOff } from 'lucide-react';
 import { Post, PostType, ReactionType } from '@/types';
 import { getSkill } from '@/config/skills';
 import {
@@ -14,6 +14,7 @@ import {
 } from '@/lib/db/posts';
 import { mockProfile } from '@/lib/db/mock/mockData';
 import { useAuth } from '@/lib/hooks/useAuth';
+import { useNetworkStatus } from '@/lib/network';
 import { useToastContext } from '@/components/ui/Toast';
 import { CompactPostReactionControl } from '@/components/board/PostReactions';
 import { PostModal } from '@/components/board/PostModal';
@@ -38,6 +39,7 @@ export interface RelatedCommunityPostsProps {
 export function RelatedCommunityPosts({ skillSlug, skillTitle: skillTitleProp }: RelatedCommunityPostsProps) {
   const skillTitle = skillTitleProp ?? getSkill(skillSlug)?.title ?? skillSlug;
   const { user, isMockMode } = useAuth();
+  const { isOffline } = useNetworkStatus();
   const effectiveUserId = user?.id ?? (isMockMode ? mockProfile.id : undefined);
   const { addToast } = useToastContext();
   const [posts, setPosts] = useState<Post[]>([]);
@@ -46,14 +48,21 @@ export function RelatedCommunityPosts({ skillSlug, skillTitle: skillTitleProp }:
   const [openTrayPostId, setOpenTrayPostId] = useState<string | null>(null);
 
   const loadPosts = useCallback(async () => {
+    if (isOffline && !isMockMode) {
+      setPosts([]);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const data = await getPublicPosts(skillSlug, effectiveUserId);
       setPosts(data);
+    } catch {
+      setPosts([]);
     } finally {
       setLoading(false);
     }
-  }, [skillSlug, effectiveUserId]);
+  }, [skillSlug, effectiveUserId, isOffline, isMockMode]);
 
   useEffect(() => {
     loadPosts();
@@ -119,7 +128,17 @@ export function RelatedCommunityPosts({ skillSlug, skillTitle: skillTitleProp }:
         </CardHeader>
 
         <CardContent>
-          {loading ? (
+          {isOffline && !isMockMode ? (
+            <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border py-10 px-4 text-center">
+              <WifiOff className="h-6 w-6 text-text-muted mb-2" />
+              <p className="text-sm font-medium text-text">
+                Connect to the internet to browse community pins
+              </p>
+              <p className="mt-1 text-xs text-text-muted">
+                All {skillTitle} lessons, drills, and timers remain fully available offline.
+              </p>
+            </div>
+          ) : loading ? (
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {Array.from({ length: 3 }).map((_, i) => (
                 <Skeleton key={i} className="h-44 w-full" rounded="xl" />

@@ -27,6 +27,7 @@ import {
 } from '@/lib/db/posts';
 import { mockProfile } from '@/lib/db/mock/mockData';
 import { useAuth } from '@/lib/hooks/useAuth';
+import { useNetworkStatus } from '@/lib/network';
 import { useLanguage } from '@/context/LanguageContext';
 import { useToastContext } from '@/components/ui/Toast';
 import { PageShell } from '@/components/layout/PageShell';
@@ -58,6 +59,7 @@ export default function HomePage() {
   const { user, loading: authLoading, isMockMode } = useAuth();
   const { t } = useLanguage();
   const { addToast } = useToastContext();
+  const { isOffline } = useNetworkStatus();
 
   const greeting = (() => {
     const hour = new Date().getHours();
@@ -76,15 +78,17 @@ export default function HomePage() {
     setLoadingPosts(true);
     try {
       const [postsData, progressData] = await Promise.all([
-        getPublicPosts(undefined, effectiveUserId),
-        user?.id ? getAllSkillProgress(user.id) : Promise.resolve([]),
+        isOffline && !isMockMode
+          ? Promise.resolve<Post[]>([])
+          : getPublicPosts(undefined, effectiveUserId).catch(() => [] as Post[]),
+        user?.id ? getAllSkillProgress(user.id).catch(() => [] as SkillProgress[]) : Promise.resolve([]),
       ]);
       setRecentPosts(postsData);
       setProgressList(progressData);
     } finally {
       setLoadingPosts(false);
     }
-  }, [user?.id, effectiveUserId]);
+  }, [user?.id, effectiveUserId, isOffline, isMockMode]);
 
   const handleReact = async (postId: string, reactionType: ReactionType) => {
     if (!effectiveUserId) {
@@ -352,6 +356,17 @@ export default function HomePage() {
                 <Skeleton key={i} className="h-48 w-full" rounded="2xl" />
               ))}
             </div>
+          ) : isOffline && !isMockMode && recentPosts.length === 0 ? (
+            <Card>
+              <CardContent className="mt-0 py-8 text-center">
+                <p className="text-sm font-medium text-text">
+                  Connect to the internet to browse community pins.
+                </p>
+                <p className="mt-1 text-xs text-text-muted">
+                  Your Skill Hub, Presence, Timers, Daily Checklist, and offline Private Notes remain ready offline.
+                </p>
+              </CardContent>
+            </Card>
           ) : recentPosts.length === 0 ? (
             <Card>
               <CardContent className="mt-0 py-8 text-center">

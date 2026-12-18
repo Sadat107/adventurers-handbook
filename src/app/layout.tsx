@@ -5,6 +5,8 @@ import { ToastProvider } from '@/components/ui/Toast';
 import { ThemeProvider } from '@/components/ui/ThemeProvider';
 import { LanguageProvider } from '@/context/LanguageContext';
 import { PwaInstallProvider } from '@/context/PwaInstallContext';
+import { ServiceWorkerRegister } from '@/components/pwa/ServiceWorkerRegister';
+import { OfflineSyncManager } from '@/components/pwa/OfflineSyncManager';
 import { cn } from '@/lib/utils';
 
 const inter = Inter({
@@ -48,10 +50,13 @@ export const viewport: Viewport = {
 const themeInitScript = `
 (function() {
   try {
-    var key = 'adventurers-handbook-theme';
-    var saved = localStorage.getItem(key) || 'off-white';
+    var key = 'ah_theme_v1';
+    var legacyKey = 'adventurers-handbook-theme';
+    var saved = localStorage.getItem(key) || localStorage.getItem(legacyKey) || 'off-white';
     if (saved === 'carbon-gray') {
       saved = 'carbon-black';
+    }
+    if (localStorage.getItem(key) !== saved) {
       localStorage.setItem(key, saved);
     }
     var map = {
@@ -173,28 +178,6 @@ const themeInitScript = `
 })();
 `;
 
-const swRegisterScript = `
-(function() {
-  if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-    var host = window.location.hostname;
-    if (host === 'localhost' || host === '127.0.0.1') {
-      navigator.serviceWorker.getRegistrations().then(function(regs) {
-        regs.forEach(function(reg) { reg.unregister().catch(function() {}); });
-      }).catch(function() {});
-      if (typeof caches !== 'undefined') {
-        caches.keys().then(function(names) {
-          names.forEach(function(name) { caches.delete(name).catch(function() {}); });
-        }).catch(function() {});
-      }
-    } else {
-      window.addEventListener('load', function() {
-        navigator.serviceWorker.register('/sw.js').catch(function() {});
-      });
-    }
-  }
-})();
-`;
-
 export default function RootLayout({
   children,
 }: Readonly<{
@@ -213,11 +196,14 @@ export default function RootLayout({
         <PwaInstallProvider>
           <LanguageProvider>
             <ToastProvider>
-              <ThemeProvider>{children}</ThemeProvider>
+              <ThemeProvider>
+                <OfflineSyncManager />
+                {children}
+              </ThemeProvider>
             </ToastProvider>
           </LanguageProvider>
         </PwaInstallProvider>
-        <script dangerouslySetInnerHTML={{ __html: swRegisterScript }} />
+        <ServiceWorkerRegister />
       </body>
     </html>
   );

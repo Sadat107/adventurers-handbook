@@ -1,5 +1,6 @@
 import { getSupabaseClient, isMockMode } from './client';
 import { mockPosts } from './mock/mockData';
+import { deleteStorageFile, extractStoragePath, POST_IMAGES_BUCKET } from './storage';
 import {
   getAllMockProfiles,
   getMockPostSharedUserIds,
@@ -432,8 +433,20 @@ export async function deletePost(postId: string): Promise<{ error: Error | null 
     return { error: null };
   }
   const client = getSupabaseClient()!;
+  const { data: existing } = await client
+    .from('posts')
+    .select('image_url')
+    .eq('id', postId)
+    .maybeSingle();
+  const previousImageUrl = (existing as { image_url?: string | null } | null)?.image_url ?? null;
+
   const { error } = await client.from('posts').delete().eq('id', postId);
-  return { error: error ? new Error(error.message) : null };
+  if (error) {
+    return { error: new Error(error.message) };
+  }
+
+  await deleteStorageFile(POST_IMAGES_BUCKET, previousImageUrl);
+  return { error: null };
 }
 
 export async function updatePost(
@@ -477,6 +490,16 @@ export async function updatePost(
   }
 
   const client = getSupabaseClient()!;
+  let previousImageUrl: string | null = null;
+  if (updates.image_url !== undefined) {
+    const { data: existing } = await client
+      .from('posts')
+      .select('image_url')
+      .eq('id', postId)
+      .maybeSingle();
+    previousImageUrl = (existing as { image_url?: string | null } | null)?.image_url ?? null;
+  }
+
   const {
     profiles: _ignored,
     likes_count: _lc,
@@ -500,6 +523,14 @@ export async function updatePost(
 
   if (error) {
     return { error: new Error(error.message) };
+  }
+
+  if (updates.image_url !== undefined && previousImageUrl) {
+    const oldPath = extractStoragePath(previousImageUrl, POST_IMAGES_BUCKET);
+    const newPath = extractStoragePath(updates.image_url ?? null, POST_IMAGES_BUCKET);
+    if (oldPath && oldPath !== newPath) {
+      await deleteStorageFile(POST_IMAGES_BUCKET, previousImageUrl);
+    }
   }
 
   const ownerId = ownerIdForShares ?? (updatedRow as { user_id?: string } | null)?.user_id;

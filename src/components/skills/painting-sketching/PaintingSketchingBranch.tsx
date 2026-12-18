@@ -33,7 +33,7 @@ import {
 } from '@/config/curriculum/painting-sketching';
 import { getSkillProgress, toggleModuleComplete } from '@/lib/db/skillProgress';
 import { createPost } from '@/lib/db/posts';
-import { uploadPostImage } from '@/lib/db/storage';
+import { uploadPostImage, deleteStorageFile, POST_IMAGES_BUCKET } from '@/lib/db/storage';
 import { mockProfile } from '@/lib/db/mock/mockData';
 import { useAuth } from '@/lib/hooks/useAuth';
 import { useToastContext } from '@/components/ui/Toast';
@@ -799,21 +799,17 @@ export function PaintingSketchingBranch() {
       exportCtx.fillRect(0, 0, exportCanvas.width, exportCanvas.height);
       exportCtx.drawImage(canvas, 0, 0);
 
-      let imageUrl: string | null = null;
-      if (isMockMode) {
-        imageUrl = exportCanvas.toDataURL('image/png');
-      } else {
-        const blob = await new Promise<Blob | null>(resolve =>
-          exportCanvas.toBlob(resolve, 'image/png'),
-        );
-        if (!blob) throw new Error('Failed to encode PNG image');
-        const file = new File([blob], `painting-practice-${Date.now()}.png`, { type: 'image/png' });
-        const { url, error: uploadError } = await uploadPostImage(file, authorUser.id);
-        if (uploadError || !url) {
-          throw uploadError ?? new Error('Image upload failed');
-        }
-        imageUrl = url;
+      const blob = await new Promise<Blob | null>(resolve =>
+        exportCanvas.toBlob(resolve, 'image/png'),
+      );
+      if (!blob) throw new Error('Failed to encode canvas image');
+      const file = new File([blob], `painting-practice-${Date.now()}.png`, { type: 'image/png' });
+      const { url, error: uploadError } = await uploadPostImage(file, authorUser.id);
+      if (uploadError || !url) {
+        throw uploadError ?? new Error('Image upload failed');
       }
+      const imageUrl = url;
+      const uploadedStorageUrl = isMockMode ? null : url;
 
       const toolLabel = CANVAS_TOOLS.find(t => t.id === activeTool)?.label ?? activeTool;
       const guideLabel = GUIDE_OVERLAYS.find(g => g.id === activeGuide)?.label ?? 'Freehand';
@@ -835,7 +831,12 @@ export function PaintingSketchingBranch() {
         },
       });
 
-      if (postError) throw postError;
+      if (postError) {
+        if (uploadedStorageUrl) {
+          await deleteStorageFile(POST_IMAGES_BUCKET, uploadedStorageUrl);
+        }
+        throw postError;
+      }
 
       setPostsRefreshKey(k => k + 1);
       addToast('success', 'Saved to Inspiration Board!', `"${title}" has been pinned to Painting & Sketching.`);

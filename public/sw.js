@@ -1,85 +1,208 @@
-const CACHE_NAME = 'adventurers-handbook-v1';
-const OFFLINE_URL = '/offline.html';
+const CACHE_NAME = 'ah-shell-v1';
+
+const SHELL_ROUTES = [
+  '/',
+  '/profile',
+  '/board',
+  '/presence',
+  '/skills',
+  '/skills/calligraphy',
+  '/skills/quranic-arabic',
+  '/skills/workout',
+  '/skills/culinary',
+  '/skills/painting-sketching',
+];
 
 const PRECACHE_ASSETS = [
-  OFFLINE_URL,
+  ...SHELL_ROUTES,
+  '/sounds/stopwatch-tick.mp3',
+  '/manifest.webmanifest',
+  '/icon.svg',
+  '/favicon.ico',
+  '/apple-touch-icon.png',
   '/icons/icon-192x192.png',
   '/icons/icon-512x512.png',
+  '/icons/icon-maskable-512x512.png',
+  '/offline.html',
 ];
+
+const STATIC_EXT_RE = /\.(?:js|css|woff2?|ttf|otf|png|jpg|jpeg|webp|svg|ico|mp3|wav)$/i;
+
+function isBypassedRequest(request, url) {
+  if (request.method !== 'GET') return true;
+  if (url.origin !== self.location.origin) return true;
+  if (url.pathname.startsWith('/api/')) return true;
+  if (
+    url.hostname.includes('supabase.co') ||
+    url.pathname.startsWith('/auth/v1/') ||
+    url.pathname.startsWith('/rest/v1/') ||
+    url.pathname.startsWith('/storage/v1/')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isStaticAsset(url) {
+  if (url.pathname.startsWith('/_next/static/')) return true;
+  if (url.pathname.startsWith('/sounds/')) return true;
+  if (url.pathname.startsWith('/icons/')) return true;
+  if (url.pathname === '/manifest.webmanifest') return true;
+  return STATIC_EXT_RE.test(url.pathname);
+}
+
+function isRscRequest(request, url) {
+  return request.headers.get('RSC') === '1' || url.searchParams.has('_rsc');
+}
+
+function getNormalizedRscKey(url) {
+  return `${url.origin}${url.pathname}?_rsc=cached`;
+}
+
+async function safeCachePut(cache, key, response) {
+  if (!response || !response.ok || response.type === 'opaque') return;
+  try {
+    await cache.put(key, response.clone());
+  } catch {
+    // Ignore storage quota or opaque response errors
+  }
+}
+
+async function precacheResilient(cache, urls) {
+  await Promise.allSettled(
+    urls.map(async (path) => {
+      try {
+        const res = await fetch(path, { cache: 'reload' });
+        await safeCachePut(cache, path, res);
+      } catch {
+        // Ignore single-asset precache failures so install completes
+      }
+    })
+  );
+}
+
+async function prewarmShellRoutes() {
+  const cache = await caches.open(CACHE_NAME);
+  await precacheResilient(cache, PRECACHE_ASSETS);
+
+  await Promise.allSettled(
+    SHELL_ROUTES.map(async (route) => {
+      try {
+        const rscKey = `${self.location.origin}${route}?_rsc=cached`;
+        const res = await fetch(route, {
+          headers: { RSC: '1' },
+        });
+        await safeCachePut(cache, rscKey, res);
+      } catch {
+        // Best-effort background RSC warming
+      }
+    })
+  );
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches
-      .open(CACHE_NAME)
-      .then((cache) => cache.addAll(PRECACHE_ASSETS))
-      .then(() => self.skipWaiting()),
+    caches.open(CACHE_NAME).then((cache) => precacheResilient(cache, PRECACHE_ASSETS))
   );
+  self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches
-      .keys()
-      .then((keys) =>
-        Promise.all(
-          keys
-            .filter((key) => key !== CACHE_NAME)
-            .map((key) => caches.delete(key)),
-        ),
-      )
-      .then(() => self.clients.claim()),
+    (async () => {
+      const keys = await caches.keys();
+      await Promise.all(
+        keys
+          .filter((key) => key !== CACHE_NAME)
+          .map((key) => caches.delete(key))
+      );
+      await self.clients.claim();
+    })()
   );
 });
 
-function shouldBypassCache(url) {
-  if (url.pathname.startsWith('/api/')) return true;
-  if (url.hostname.includes('supabase.co') || url.hostname.includes('supabase.in')) return true;
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') return true;
-  return false;
-}
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'PREWARM_SHELL') {
+    event.waitUntil(prewarmShellRoutes());
+  }
+});
 
 self.addEventListener('fetch', (event) => {
   const { request } = event;
-
-  if (request.method !== 'GET') return;
-
   const url = new URL(request.url);
-  if (shouldBypassCache(url)) {
+
+  if (isBypassedRequest(request, url)) {
     return;
   }
 
-  // Network-first for navigation requests, falling back to cached page or /offline.html
+  // 1. Cache-First for Next.js static bundles, audio, icons, fonts, media
+  if (isStaticAsset(url)) {
+    event.respondWith(
+      (async () => {
+        const cache = await caches.open(CACHE_NAME);
+        const cached =
+          (await cache.match(request)) || (await cache.match(url.pathname));
+        if (cached) {
+          return cached;
+        }
+        try {
+          const response = await fetch(request);
+          await safeCachePut(cache, request, response);
+          return response;
+        } catch {
+          return new Response('', { status: 504, statusText: 'Offline' });
+        }
+      })()
+    );
+    return;
+  }
+
+  // 2. Network-First with Cache Fallback for RSC client navigation payloads
+  if (isRscRequest(request, url)) {
+    event.respondWith(
+      (async () => {
+        const cache = await caches.open(CACHE_NAME);
+        const normalizedKey = getNormalizedRscKey(url);
+        try {
+          const response = await fetch(request);
+          await safeCachePut(cache, request, response);
+          await safeCachePut(cache, normalizedKey, response);
+          return response;
+        } catch {
+          const fallback =
+            (await cache.match(request)) || (await cache.match(normalizedKey));
+          if (fallback) return fallback;
+          return new Response('', { status: 504, statusText: 'Offline' });
+        }
+      })()
+    );
+    return;
+  }
+
+  // 3. Network-First with Cache Fallback for same-origin page navigations
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
-        .then((response) => {
-          if (response && response.ok && url.origin === self.location.origin) {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-          }
+      (async () => {
+        const cache = await caches.open(CACHE_NAME);
+        try {
+          const response = await fetch(request);
+          await safeCachePut(cache, request, response);
+          await safeCachePut(cache, url.pathname, response);
           return response;
-        })
-        .catch(async () => {
-          const cached = await caches.match(request);
-          if (cached) return cached;
-          return caches.match(OFFLINE_URL);
-        }),
+        } catch {
+          return (
+            (await cache.match(request)) ||
+            (await cache.match(url.pathname)) ||
+            (await cache.match('/')) ||
+            (await cache.match('/offline.html')) ||
+            new Response('Offline', {
+              status: 503,
+              headers: { 'Content-Type': 'text/plain' },
+            })
+          );
+        }
+      })()
     );
     return;
-  }
-
-  // Network-first for same-origin static assets
-  if (url.origin === self.location.origin) {
-    event.respondWith(
-      fetch(request)
-        .then((response) => {
-          if (response && response.ok && response.type === 'basic') {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-          }
-          return response;
-        })
-        .catch(() => caches.match(request)),
-    );
   }
 });

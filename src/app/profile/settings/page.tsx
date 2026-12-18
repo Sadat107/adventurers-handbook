@@ -837,8 +837,8 @@ export default function ProfileSettingsPage() {
                       <div className="min-w-0">
                         <h3 className="text-sm font-semibold text-text">Profile Picture</h3>
                         <p className="mt-0.5 text-xs text-text-muted">
-                          Compressed and stored in your private avatars bucket. Falls back to
-                          initials when hidden or removed.
+                          Max 25 MB • Auto-optimized &amp; stored in your private avatars bucket. Falls
+                          back to initials when hidden or removed.
                         </p>
                       </div>
                     </div>
